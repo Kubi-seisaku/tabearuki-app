@@ -1,0 +1,1087 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>もぐログ | 食べ歩き記録＆マップ</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-0 min-h-screen">
+  <div class="min-h-screen flex flex-col pb-20 sm:pb-8">
+    <!-- Top Header -->
+    <header class="sticky top-0 z-30 bg-[var(--card)] border-b border-[var(--border)]">
+      <div class="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
+        <div class="flex items-center gap-3 min-w-0">
+          <img src="./assets/icon.jpg" alt="もぐログ" class="w-9 h-9 rounded-xl object-cover border border-[var(--border)] shrink-0" />
+          <div class="min-w-0">
+            <div class="font-bold text-base leading-tight truncate">もぐログ</div>
+            <div class="text-xs text-[var(--muted-foreground)] truncate">食べ歩き記録・マップ・SNS共有</div>
+          </div>
+        </div>
+
+        <nav class="hidden sm:flex items-center gap-1 bg-[var(--content)] p-1 rounded-full border border-[var(--border)]" aria-label="メインナビ">
+          <button type="button" data-view="timeline" class="nav-tab px-4 py-1.5 rounded-full text-xs font-bold transition bg-[var(--card)] text-[var(--primary)] shadow-sm">記録一覧</button>
+          <button type="button" data-view="map" class="nav-tab px-4 py-1.5 rounded-full text-xs font-bold transition text-[var(--muted-foreground)]">食べ歩きマップ</button>
+          <button type="button" data-view="settings" class="nav-tab px-4 py-1.5 rounded-full text-xs font-bold transition text-[var(--muted-foreground)]">データ・設定</button>
+        </nav>
+
+        <div class="flex items-center gap-2 shrink-0">
+          <span id="header-stats" class="hidden md:inline-flex items-center gap-2 text-xs font-mono text-[var(--muted-foreground)] bg-[var(--content)] border border-[var(--border)] px-3 py-1.5 rounded-full"></span>
+          <button type="button" id="btn-add-top" class="px-3.5 py-2 rounded-xl text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 transition cursor-pointer">
+            ＋ お店を記録
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Container -->
+    <main class="max-w-6xl w-full mx-auto px-4 py-5 flex-1">
+      <!-- TIMELINE VIEW -->
+      <section id="view-timeline" class="space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+          <div>
+            <h1 class="text-xl font-bold tracking-tight">食べ歩きタイムライン</h1>
+            <p class="text-xs text-[var(--muted-foreground)] mt-0.5">写真・Googleマップ位置・感想をまとめて管理し、そのままSNSへ共有できます</p>
+          </div>
+        </div>
+
+        <!-- Filters -->
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-3 space-y-3">
+          <div class="flex flex-col sm:flex-row gap-2">
+            <input id="search-input" type="search" placeholder="店名・エリア・メニュー・タグで検索..." class="flex-1 min-w-0 bg-[var(--content)] border border-[var(--border)] rounded-xl px-3 py-2 text-sm outline-none focus:border-[var(--primary)]" />
+            <div class="flex gap-2">
+              <select id="rating-filter" class="bg-[var(--content)] border border-[var(--border)] rounded-xl px-3 py-2 text-xs font-semibold">
+                <option value="0">評価：すべて</option>
+                <option value="5">★5 のみ</option>
+                <option value="4">★4 以上</option>
+                <option value="3">★3 以上</option>
+              </select>
+              <select id="sort-select" class="bg-[var(--content)] border border-[var(--border)] rounded-xl px-3 py-2 text-xs font-semibold">
+                <option value="newest">訪問日が新しい順</option>
+                <option value="rating">評価が高い順</option>
+              </select>
+            </div>
+          </div>
+          <div id="category-chips" class="flex gap-2 overflow-x-auto pb-1 whitespace-nowrap"></div>
+        </div>
+
+        <!-- Cards Grid -->
+        <div id="visits-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4"></div>
+        <div id="empty-state" class="hidden bg-[var(--card)] border border-dashed border-[var(--border)] rounded-2xl p-10 text-center space-y-3">
+          <div class="text-4xl">🍜</div>
+          <h2 class="text-base font-bold">記録がまだありません</h2>
+          <p class="text-xs text-[var(--muted-foreground)]">「＋ お店を記録」から最初のお店を追加するか、サンプルデータを読み込めます。</p>
+          <div class="flex flex-wrap justify-center gap-2 pt-2">
+            <button type="button" id="btn-empty-add" class="px-4 py-2 rounded-xl text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">お店を記録する</button>
+            <button type="button" id="btn-empty-sample" class="px-4 py-2 rounded-xl text-xs font-bold bg-[var(--content)] border border-[var(--border)]">サンプルを復元</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- MAP VIEW -->
+      <section id="view-map" class="hidden space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h1 class="text-xl font-bold tracking-tight">食べ歩きマップ</h1>
+            <p class="text-xs text-[var(--muted-foreground)]">ドラッグで移動・ピンをクリックで店舗詳細＆Googleマップルートを確認</p>
+          </div>
+          <div class="flex gap-2">
+            <button type="button" id="btn-map-locate" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-[var(--card)] border border-[var(--border)] hover:bg-[var(--content)]">◎ 現在地</button>
+            <button type="button" id="btn-map-fit" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-[var(--card)] border border-[var(--border)] hover:bg-[var(--content)]">全体表示</button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div class="lg:col-span-2 relative bg-[var(--card)] border border-[var(--border)] rounded-2xl overflow-hidden h-[420px] sm:h-[520px]">
+            <div id="vector-map" class="w-full h-full relative overflow-hidden cursor-grab select-none bg-[var(--content)]">
+              <div class="absolute inset-0 opacity-40" style="background-image: linear-gradient(to right, var(--border) 1px, transparent 1px), linear-gradient(to bottom, var(--border) 1px, transparent 1px); background-size: 44px 44px;"></div>
+              <div class="absolute top-3 left-3 z-10 px-3 py-1 rounded-full bg-[var(--card)] border border-[var(--border)] text-xs font-semibold text-[var(--muted-foreground)]">
+                インタラクティブ店舗ピンマップ
+              </div>
+              <div class="absolute top-3 right-3 z-10 flex flex-col gap-1.5">
+                <button type="button" id="vm-zoom-in" class="w-8 h-8 rounded-lg bg-[var(--card)] border border-[var(--border)] font-bold text-sm shadow-sm">＋</button>
+                <button type="button" id="vm-zoom-out" class="w-8 h-8 rounded-lg bg-[var(--card)] border border-[var(--border)] font-bold text-sm shadow-sm">－</button>
+              </div>
+              <div id="vm-pins-layer" class="absolute inset-0"></div>
+            </div>
+
+            <div id="map-floating-card" class="hidden absolute left-3 right-3 bottom-3 z-20 bg-[var(--card)] border border-[var(--border)] rounded-2xl p-3 shadow-lg flex items-center gap-3"></div>
+          </div>
+
+          <aside class="bg-[var(--card)] border border-[var(--border)] rounded-2xl flex flex-col max-h-[520px]">
+            <div id="map-list-head" class="px-4 py-3 border-b border-[var(--border)] text-xs font-bold text-[var(--muted-foreground)]"></div>
+            <div id="map-list" class="p-2 space-y-2 overflow-y-auto"></div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- SETTINGS VIEW -->
+      <section id="view-settings" class="hidden space-y-4">
+        <div>
+          <h1 class="text-xl font-bold tracking-tight">データ管理・連携設定</h1>
+          <p class="text-xs text-[var(--muted-foreground)]">写真と記録はブラウザ内（IndexedDB）に自動保存されます</p>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 space-y-3">
+            <h2 class="text-base font-bold">記録サマリー</h2>
+            <div id="stats-grid" class="grid grid-cols-2 gap-2.5"></div>
+          </div>
+
+          <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 space-y-3">
+            <h2 class="text-base font-bold">JSON バックアップ＆復元</h2>
+            <p class="text-xs text-[var(--muted-foreground)]">写真データを含む全記録をJSONで書き出し・復元できます。</p>
+            <div class="flex flex-col gap-2">
+              <button type="button" id="btn-export-json" class="w-full py-2 px-4 rounded-xl text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">JSONバックアップを書き出す</button>
+              <label class="w-full py-2 px-4 rounded-xl text-xs font-bold bg-[var(--content)] border border-[var(--border)] text-center cursor-pointer">
+                JSONファイルからインポート
+                <input id="input-import-json" type="file" accept="application/json,.json" class="hidden" />
+              </label>
+              <button type="button" id="btn-restore-samples" class="w-full py-2 px-4 rounded-xl text-xs font-bold bg-[var(--content)] border border-[var(--border)]">サンプルデータを復元</button>
+              <button type="button" id="btn-clear-all" class="w-full py-2 px-4 rounded-xl text-xs font-bold border border-[var(--error)] text-[var(--error)]">すべての記録を削除</button>
+            </div>
+          </div>
+
+          <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 space-y-3 md:col-span-2">
+            <h2 class="text-base font-bold">SNS・Googleマップ設定</h2>
+            <form id="settings-form" class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label class="flex flex-col gap-1 text-xs font-semibold">
+                X / SNS用デフォルトハッシュタグ
+                <input id="setting-hashtags" type="text" class="bg-[var(--content)] border border-[var(--border)] rounded-xl px-3 py-2 text-sm font-normal" />
+              </label>
+              <label class="flex flex-col gap-1 text-xs font-semibold">
+                Google Maps Embed API キー（任意）
+                <input id="setting-gmaps-key" type="password" placeholder="未設定でもURL連携・ピン表示は利用可" class="bg-[var(--content)] border border-[var(--border)] rounded-xl px-3 py-2 text-sm font-normal" />
+              </label>
+              <div class="sm:col-span-2 flex justify-end">
+                <button type="submit" class="px-4 py-2 rounded-xl text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">設定を保存</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Mobile Bottom Navigation -->
+    <nav class="sm:hidden fixed bottom-0 left-0 right-0 z-30 bg-[var(--card)] border-t border-[var(--border)] grid grid-cols-3 py-1.5 px-2">
+      <button type="button" data-view="timeline" class="mb-tab flex flex-col items-center py-1 text-xs font-bold text-[var(--primary)]">
+        <span class="text-base">◫</span><span>一覧</span>
+      </button>
+      <button type="button" data-view="map" class="mb-tab flex flex-col items-center py-1 text-xs font-bold text-[var(--muted-foreground)]">
+        <span class="text-base">⌖</span><span>マップ</span>
+      </button>
+      <button type="button" data-view="settings" class="mb-tab flex flex-col items-center py-1 text-xs font-bold text-[var(--muted-foreground)]">
+        <span class="text-base">⚙</span><span>設定</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- MODAL: ADD / EDIT -->
+  <div id="modal-editor" class="hidden fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="w-full max-w-2xl max-h-[92vh] bg-[var(--card)] border border-[var(--border)] rounded-t-2xl sm:rounded-2xl flex flex-col overflow-hidden shadow-xl">
+      <div class="px-4 py-3 border-b border-[var(--border)] flex items-center justify-between">
+        <h2 id="editor-title" class="text-base font-bold">お店を記録する</h2>
+        <button type="button" data-close="modal-editor" class="w-8 h-8 rounded-full bg-[var(--content)] text-xs font-bold">✕</button>
+      </div>
+      <form id="visit-form" class="p-4 space-y-4 overflow-y-auto">
+        <input type="hidden" id="edit-id" />
+
+        <!-- Photo upload -->
+        <div class="space-y-2">
+          <div class="text-xs font-bold">写真（複数枚OK・カメラ撮影対応）</div>
+          <div id="photo-dropzone" class="border-2 border-dashed border-[var(--border)] bg-[var(--content)] rounded-xl p-4 text-center cursor-pointer hover:border-[var(--primary)]">
+            <input id="photo-input" type="file" accept="image/*" multiple class="hidden" />
+            <div class="text-sm font-bold">📷 タップして写真を選択 / ドロップ</div>
+            <div class="text-xs text-[var(--muted-foreground)] mt-0.5">自動で軽量圧縮して保存します</div>
+          </div>
+          <div id="photo-thumbs" class="flex flex-wrap gap-2"></div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <label class="sm:col-span-2 flex flex-col gap-1 text-xs font-bold">
+            店名 *
+            <input id="field-name" type="text" required placeholder="例：麺処 琥珀" class="bg-[var(--content)] border border-[var(--border)] rounded-xl px-3 py-2 text-sm font-normal" />
+          </label>
+          <label class="flex flex-col gap-1 text-xs font-bold">
+            ジャンル
+            <select id="field-category" class="bg-[var(--content)] border border-[var(--border)] rounded-xl px-3 py-2 text-sm font-normal"></select>
+          </label>
+          <label class="flex flex-col gap-1 text-xs font-bold">
+            訪問日
+            <input id="field-date" type="date" required class="bg-[var(--content)] border border-[var(--border)] rounded-xl px-3 py-2 text-sm font-normal" />
+          </label>
+          <label class="flex flex-col gap-1 text-xs font-bold">
+            エリア
+            <input id="field-area" type="text" placeholder="例：東京・渋谷" class="bg-[var(--content)] border border-[var(--border)] rounded-xl px-3 py-2 text-sm font-normal" />
+          </label>
+          <label class="flex flex-col gap-1 text-xs font-bold">
+            使った金額（円）
+            <input id="field-price" type="number" min="0" step="50" placeholder="1200" class="bg-[var(--content)] border border-[var(--border)] rounded-xl px-3 py-2 text-sm font-normal" />
+          </label>
+        </div>
+
+        <!-- Rating -->
+        <div class="space-y-1">
+          <div class="text-xs font-bold">おすすめ度</div>
+          <div id="star-picker" class="flex items-center gap-1.5">
+            <button type="button" data-val="1" class="star-btn text-2xl leading-none">★</button>
+            <button type="button" data-val="2" class="star-btn text-2xl leading-none">★</button>
+            <button type="button" data-val="3" class="star-btn text-2xl leading-none">★</button>
+            <button type="button" data-val="4" class="star-btn text-2xl leading-none">★</button>
+            <button type="button" data-val="5" class="star-btn text-2xl leading-none">★</button>
+            <span id="star-score-label" class="ml-2 text-xs font-mono text-[var(--muted-foreground)]">5 / 5</span>
+          </div>
+        </div>
+
+        <!-- Google Maps Integration -->
+        <div class="bg-[var(--content)] border border-[var(--border)] rounded-xl p-3 space-y-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="text-xs font-bold">📍 Googleマップ位置連携</span>
+            <div class="flex gap-1.5">
+              <button type="button" id="btn-gps-now" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--card)] border border-[var(--border)]">◎ 現在地取得</button>
+              <button type="button" id="btn-open-gmaps-search" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--card)] border border-[var(--border)]">↗ Googleマップで検索</button>
+            </div>
+          </div>
+          <div class="flex gap-2">
+            <input id="field-gmaps-url" type="text" placeholder="Googleマップ共有URL または 緯度,経度 を貼り付け" class="flex-1 min-w-0 bg-[var(--card)] border border-[var(--border)] rounded-xl px-3 py-2 text-xs" />
+            <button type="button" id="btn-parse-gmaps" class="px-3 py-2 rounded-xl text-xs font-bold bg-[var(--card)] border border-[var(--border)] shrink-0">URL読込</button>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <input id="field-address" type="text" placeholder="住所・目印" class="sm:col-span-3 bg-[var(--card)] border border-[var(--border)] rounded-xl px-3 py-1.5 text-xs" />
+            <input id="field-lat" type="number" step="0.000001" placeholder="緯度 (例: 35.6580)" class="bg-[var(--card)] border border-[var(--border)] rounded-xl px-3 py-1.5 text-xs font-mono" />
+            <input id="field-lng" type="number" step="0.000001" placeholder="経度 (例: 139.7016)" class="bg-[var(--card)] border border-[var(--border)] rounded-xl px-3 py-1.5 text-xs font-mono" />
+          </div>
+        </div>
+
+        <div class="space-y-3">
+          <label class="flex flex-col gap-1 text-xs font-bold">
+            食べたメニュー
+            <input id="field-menu" type="text" placeholder="例：特製醤油らぁ麺" class="bg-[var(--content)] border border-[var(--border)] rounded-xl px-3 py-2 text-sm font-normal" />
+          </label>
+          <label class="flex flex-col gap-1 text-xs font-bold">
+            感想・メモ
+            <textarea id="field-memo" rows="3" placeholder="味の印象や混雑状況など..." class="bg-[var(--content)] border border-[var(--border)] rounded-xl px-3 py-2 text-sm font-normal"></textarea>
+          </label>
+          <label class="flex flex-col gap-1 text-xs font-bold">
+            タグ（カンマ区切り）
+            <input id="field-tags" type="text" placeholder="リピ確, 行列なし, テイクアウト" class="bg-[var(--content)] border border-[var(--border)] rounded-xl px-3 py-2 text-sm font-normal" />
+          </label>
+        </div>
+
+        <div class="pt-3 border-t border-[var(--border)] flex justify-end gap-2">
+          <button type="button" data-close="modal-editor" class="px-4 py-2 rounded-xl text-xs font-bold bg-[var(--content)] border border-[var(--border)]">キャンセル</button>
+          <button type="submit" class="px-5 py-2 rounded-xl text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">保存する</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: DETAIL & SHARE -->
+  <div id="modal-detail" class="hidden fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="w-full max-w-2xl max-h-[92vh] bg-[var(--card)] border border-[var(--border)] rounded-t-2xl sm:rounded-2xl flex flex-col overflow-hidden shadow-xl">
+      <div class="px-4 py-3 border-b border-[var(--border)] flex items-center justify-between gap-2">
+        <h2 id="detail-title" class="text-base font-bold truncate">店舗詳細</h2>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button type="button" id="btn-detail-edit" class="px-2.5 py-1 rounded-lg text-xs font-bold bg-[var(--content)] border border-[var(--border)]">編集</button>
+          <button type="button" id="btn-detail-delete" class="px-2.5 py-1 rounded-lg text-xs font-bold border border-[var(--error)] text-[var(--error)]">削除</button>
+          <button type="button" data-close="modal-detail" class="w-8 h-8 rounded-full bg-[var(--content)] text-xs font-bold">✕</button>
+        </div>
+      </div>
+      <div id="detail-body" class="p-4 space-y-4 overflow-y-auto"></div>
+    </div>
+  </div>
+
+  <!-- MODAL: INSTAGRAM CARD STUDIO -->
+  <div id="modal-ig-studio" class="hidden fixed inset-0 z-50 bg-black/60 flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="w-full max-w-xl max-h-[92vh] bg-[var(--card)] border border-[var(--border)] rounded-t-2xl sm:rounded-2xl flex flex-col overflow-hidden shadow-xl">
+      <div class="px-4 py-3 border-b border-[var(--border)] flex items-center justify-between">
+        <h2 class="text-base font-bold">Instagram用シェア画像カード</h2>
+        <button type="button" data-close="modal-ig-studio" class="w-8 h-8 rounded-full bg-[var(--content)] text-xs font-bold">✕</button>
+      </div>
+      <div class="p-4 space-y-3 overflow-y-auto">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex gap-1 bg-[var(--content)] p-1 rounded-xl border border-[var(--border)]" id="ig-tpl-group">
+            <button type="button" data-tpl="editorial" class="ig-tpl px-2.5 py-1 rounded-lg text-xs font-bold bg-[var(--card)]">雑誌風</button>
+            <button type="button" data-tpl="polaroid" class="ig-tpl px-2.5 py-1 rounded-lg text-xs font-bold text-[var(--muted-foreground)]">ポラロイド</button>
+            <button type="button" data-tpl="night" class="ig-tpl px-2.5 py-1 rounded-lg text-xs font-bold text-[var(--muted-foreground)]">夜カフェ</button>
+          </div>
+          <div class="flex gap-1 bg-[var(--content)] p-1 rounded-xl border border-[var(--border)]" id="ig-asp-group">
+            <button type="button" data-asp="portrait" class="ig-asp px-2.5 py-1 rounded-lg text-xs font-bold bg-[var(--card)]">4:5 縦長</button>
+            <button type="button" data-asp="square" class="ig-asp px-2.5 py-1 rounded-lg text-xs font-bold text-[var(--muted-foreground)]">1:1 正方形</button>
+          </div>
+        </div>
+        <div class="bg-[var(--content)] rounded-xl p-3 flex justify-center">
+          <canvas id="ig-canvas" class="max-w-full max-h-[50vh] w-auto h-auto rounded-lg shadow"></canvas>
+        </div>
+        <div class="flex flex-wrap justify-end gap-2">
+          <button type="button" id="btn-ig-download" class="px-4 py-2 rounded-xl text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">PNG画像を保存</button>
+          <button type="button" id="btn-ig-share" class="px-4 py-2 rounded-xl text-xs font-bold bg-[var(--content)] border border-[var(--border)]">スマホ共有シートで送る</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TOAST -->
+  <div id="toast" class="hidden fixed bottom-20 sm:bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-[var(--foreground)] text-[var(--background)] text-xs font-bold shadow-lg"></div>
+
+  <script>
+    const CATEGORIES = ['ラーメン・麺', 'カフェ・スイーツ', 'パン・ベーカリー', '居酒屋・焼き鳥', '和食・定食', 'カレー・エスニック', '食べ歩き軽食', 'その他'];
+    const SAMPLE_VISITS = [
+      {
+        id: 'sample-ramen',
+        name: '麺処 琥珀（こはく）',
+        category: 'ラーメン・麺',
+        area: '東京・渋谷 / 神泉',
+        address: '東京都渋谷区円山町14-2',
+        lat: 35.6569,
+        lng: 139.6949,
+        googleMapsUrl: 'https://www.google.com/maps/search/?api=1&query=35.6569,139.6949',
+        visitDate: '2026-11-28',
+        rating: 5,
+        price: 1250,
+        menu: '特製醤油らぁ麺（味玉・炙りチャーシュー）',
+        memo: '丸鶏と生醤油の香りが立ち上がる透き通ったスープ。とろとろの半熟味玉と炭火香るチャーシューが絶品。',
+        tags: ['行列あり', 'リピ確', '一人飯'],
+        photos: ['./ramen_bowl_1796134753105.jpg']
+      },
+      {
+        id: 'sample-matcha',
+        name: '茶寮 翠（みどり）',
+        category: 'カフェ・スイーツ',
+        area: '東京・表参道',
+        address: '東京都渋谷区神宮前4-18-5',
+        lat: 35.6675,
+        lng: 139.7086,
+        googleMapsUrl: 'https://www.google.com/maps/search/?api=1&query=35.6675,139.7086',
+        visitDate: '2026-11-24',
+        rating: 5,
+        price: 1680,
+        menu: '宇治抹茶の極みパフェ＆玉露セット',
+        memo: '濃厚な抹茶ソフトにモチモチの白玉、甘さ控えめの粒あんが絶妙なバランス。縁側から庭を眺めながら過ごす時間が最高。',
+        tags: ['和スイーツ', '古民家カフェ', '写真映え'],
+        photos: ['./matcha_parfait_1796134752034.jpg']
+      },
+      {
+        id: 'sample-bakery',
+        name: 'Boulangerie 陽だまり',
+        category: 'パン・ベーカリー',
+        area: '東京・谷中銀座',
+        address: '東京都台東区谷中3-11-8',
+        lat: 35.7276,
+        lng: 139.7654,
+        googleMapsUrl: 'https://www.google.com/maps/search/?api=1&query=35.7276,139.7654',
+        visitDate: '2026-11-19',
+        rating: 4,
+        price: 980,
+        menu: '発酵バターのクロワッサン＆カフェラテ',
+        memo: '下町散歩の途中に立ち寄り。焼き立てクロワッサンの層がパリッパリでバターの芳醇な香りが口いっぱいに広がる。',
+        tags: ['朝活', 'テイクアウト', '下町散歩'],
+        photos: ['./bakery_croissant_1796134770954.jpg']
+      },
+      {
+        id: 'sample-yakitori',
+        name: '炭火串焼 とり粋',
+        category: '居酒屋・焼き鳥',
+        area: '東京・新宿 / 思い出横丁',
+        address: '東京都新宿区西新宿1-2-7',
+        lat: 35.6929,
+        lng: 139.6995,
+        googleMapsUrl: 'https://www.google.com/maps/search/?api=1&query=35.6929,139.6995',
+        visitDate: '2026-11-15',
+        rating: 5,
+        price: 3400,
+        menu: 'おまかせ串5本（ねぎま・つくね・ハツ）',
+        memo: '備長炭でじっくり焼き上げる香ばしい焼き鳥と継ぎ足しの秘伝タレ。カウンター越しに職人の手捌きを見ながら飲む一杯は格別。',
+        tags: ['横丁はしご', '炭火焼', '予約推奨'],
+        photos: ['./yakitori_skewers_1796134751576.jpg']
+      }
+    ];
+
+    const DB_NAME = 'mogulog_preview_db';
+    const STORE = 'visits';
+    const SEED_FLAG = 'mogulog_preview_seeded';
+    const SETTINGS_KEY = 'mogulog_preview_settings';
+
+    let state = {
+      visits: [],
+      view: 'timeline',
+      category: 'すべて',
+      search: '',
+      minRating: 0,
+      sortBy: 'newest',
+      selectedId: null,
+      editorPhotos: [],
+      editorRating: 5,
+      settings: loadSettings(),
+      map: { centerLat: 35.685, centerLng: 139.725, zoom: 12, dragging: false, sx: 0, sy: 0, olat: 0, olng: 0, userLoc: null },
+      ig: { visit: null, template: 'editorial', aspect: 'portrait' }
+    };
+
+    function loadSettings() {
+      try {
+        return { hashtags: '#食べ歩き #もぐログ #グルメ記録', gmapsKey: '', ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') };
+      } catch { return { hashtags: '#食べ歩き #もぐログ #グルメ記録', gmapsKey: '' }; }
+    }
+
+    function openDB() {
+      return new Promise((res, rej) => {
+        const req = indexedDB.open(DB_NAME, 1);
+        req.onupgradeneeded = (e) => {
+          const db = e.target.result;
+          if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: 'id' });
+        };
+        req.onsuccess = () => res(req.result);
+        req.onerror = () => rej(req.error);
+      });
+    }
+
+    async function getAllVisits() {
+      const db = await openDB();
+      return new Promise((res, rej) => {
+        const tx = db.transaction(STORE, 'readonly');
+        const req = tx.objectStore(STORE).getAll();
+        req.onsuccess = () => res((req.result || []).sort((a, b) => String(b.visitDate || '').localeCompare(String(a.visitDate || ''))));
+        req.onerror = () => rej(req.error);
+      });
+    }
+
+    async function putVisit(v) {
+      const db = await openDB();
+      const rec = { ...v, id: v.id || `v-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` };
+      return new Promise((res, rej) => {
+        const tx = db.transaction(STORE, 'readwrite');
+        tx.objectStore(STORE).put(rec).onsuccess = () => res(rec);
+        tx.onerror = () => rej(tx.error);
+      });
+    }
+
+    async function removeVisit(id) {
+      const db = await openDB();
+      return new Promise((res, rej) => {
+        const tx = db.transaction(STORE, 'readwrite');
+        tx.objectStore(STORE).delete(id).onsuccess = () => res();
+        tx.onerror = () => rej(tx.error);
+      });
+    }
+
+    async function clearVisits() {
+      const db = await openDB();
+      return new Promise((res, rej) => {
+        const tx = db.transaction(STORE, 'readwrite');
+        tx.objectStore(STORE).clear().onsuccess = () => { localStorage.setItem(SEED_FLAG, 'cleared'); res(); };
+        tx.onerror = () => rej(tx.error);
+      });
+    }
+
+    async function initData() {
+      let list = await getAllVisits();
+      if (list.length === 0 && localStorage.getItem(SEED_FLAG) !== 'cleared') {
+        for (const s of SAMPLE_VISITS) await putVisit(s);
+        localStorage.setItem(SEED_FLAG, '1');
+        list = await getAllVisits();
+      }
+      state.visits = list;
+      renderAll();
+    }
+
+    function stars(n) {
+      const r = Math.max(0, Math.min(5, Math.round(Number(n) || 0)));
+      return '★'.repeat(r) + '☆'.repeat(5 - r);
+    }
+
+    function validCoord(lat, lng) {
+      return typeof lat === 'number' && typeof lng === 'number' && Number.isFinite(lat) && Number.isFinite(lng);
+    }
+
+    function buildGmapsUrl(v) {
+      if (v.googleMapsUrl && /^https?:\/\//i.test(v.googleMapsUrl)) return v.googleMapsUrl;
+      if (validCoord(v.lat, v.lng)) return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${v.name} ${v.lat},${v.lng}`)}`;
+      return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${v.name} ${v.area || ''}`)}`;
+    }
+
+    function buildDirUrl(v) {
+      const dest = validCoord(v.lat, v.lng) ? `${v.lat},${v.lng}` : `${v.name} ${v.area || ''}`;
+      return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(dest)}&travelmode=walking`;
+    }
+
+    function parseMapsInput(raw) {
+      const s = String(raw || '').trim();
+      let lat = null, lng = null, placeName = null;
+      const rawM = s.match(/^(-?\d{1,2}\.\d+)\s*[,\s]\s*(-?\d{1,3}\.\d+)$/);
+      if (rawM) return { lat: Number(rawM[1]), lng: Number(rawM[2]), placeName: null };
+      const bang = s.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/);
+      if (bang) { lat = Number(bang[1]); lng = Number(bang[2]); }
+      if (lat === null) {
+        const at = s.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
+        if (at) { lat = Number(at[1]); lng = Number(at[2]); }
+      }
+      try {
+        if (/^https?:\/\//i.test(s)) {
+          const u = new URL(s);
+          const q = u.searchParams.get('q') || u.searchParams.get('query');
+          const qm = q && q.match(/^(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)$/);
+          if (qm && lat === null) { lat = Number(qm[1]); lng = Number(qm[2]); }
+          const pm = u.pathname.match(/\/maps\/place\/([^/]+)/);
+          if (pm) placeName = decodeURIComponent(pm[1].replace(/\+/g, ' '));
+        }
+      } catch {}
+      return { lat, lng, placeName };
+    }
+
+    function buildShareText(v) {
+      const tags = (v.tags || []).slice(0, 3).map(t => t.startsWith('#') ? t : `#${t}`).join(' ');
+      return `${v.name}${v.area ? `（${v.area}）` : ''} ${stars(v.rating)} (${v.rating}/5)\n${v.menu ? `🍽 ${v.menu}\n` : ''}${v.memo ? `${v.memo.slice(0, 80)}\n` : ''}📍 ${buildGmapsUrl(v)}\n${state.settings.hashtags} ${tags}`.trim();
+    }
+
+    function toast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.remove('hidden');
+      clearTimeout(window._tt);
+      window._tt = setTimeout(() => el.classList.add('hidden'), 3000);
+    }
+
+    function esc(s) {
+      return String(s || '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+    }
+
+    function renderAll() {
+      const totalPhotos = state.visits.reduce((s, v) => s + (v.photos?.length || 0), 0);
+      document.getElementById('header-stats').textContent = `🍽 ${state.visits.length}軒 ・ 📷 ${totalPhotos}枚`;
+      renderCategoryChips();
+      renderTimeline();
+      renderMapSection();
+      renderSettings();
+    }
+
+    function renderCategoryChips() {
+      const cats = ['すべて', ...CATEGORIES];
+      document.getElementById('category-chips').innerHTML = cats.map(c =>
+        `<button type="button" data-cat="${c}" class="px-3 py-1 rounded-full text-xs font-bold border transition ${c === state.category ? 'bg-[var(--foreground)] text-[var(--background)] border-[var(--foreground)]' : 'bg-[var(--content)] text-[var(--muted-foreground)] border-[var(--border)]'}">${c}</button>`
+      ).join('');
+    }
+
+    function renderTimeline() {
+      let items = state.visits.filter(v => {
+        if (state.category !== 'すべて' && v.category !== state.category) return false;
+        if ((v.rating || 0) < state.minRating) return false;
+        if (state.search) {
+          const hay = [v.name, v.area, v.menu, v.memo, ...(v.tags || [])].join(' ').toLowerCase();
+          if (!hay.includes(state.search)) return false;
+        }
+        return true;
+      });
+      if (state.sortBy === 'rating') items = [...items].sort((a, b) => (b.rating || 0) - (a.rating || 0));
+
+      const grid = document.getElementById('visits-grid');
+      const empty = document.getElementById('empty-state');
+      if (state.visits.length === 0) {
+        grid.innerHTML = '';
+        empty.classList.remove('hidden');
+        return;
+      }
+      empty.classList.add('hidden');
+      if (items.length === 0) {
+        grid.innerHTML = `<div class="col-span-full bg-[var(--card)] border border-[var(--border)] rounded-2xl p-8 text-center text-xs text-[var(--muted-foreground)]">条件に一致するお店が見つかりません</div>`;
+        return;
+      }
+
+      grid.innerHTML = items.map(v => `
+        <article class="bg-[var(--card)] border border-[var(--border)] rounded-2xl overflow-hidden flex flex-col shadow-sm hover:shadow-md transition">
+          <div class="relative aspect-[4/3] bg-[var(--content)] cursor-pointer open-detail" data-id="${esc(v.id)}">
+            ${v.photos?.[0]
+              ? `<img src="${v.photos[0]}" alt="${esc(v.name)}" class="w-full h-full object-cover" />`
+              : `<div class="w-full h-full flex items-center justify-center text-xs text-[var(--muted-foreground)]">写真なし</div>`}
+            <span class="absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-black/70 text-white">${esc(v.category)}</span>
+          </div>
+          <div class="p-3.5 flex flex-col gap-1.5 flex-1">
+            <div class="flex items-center justify-between text-xs">
+              <span class="font-bold text-amber-500">${stars(v.rating)} <span class="text-[var(--foreground)]">(${v.rating})</span></span>
+              <span class="font-mono text-[var(--muted-foreground)]">${esc(v.visitDate)}</span>
+            </div>
+            <h2 class="text-base font-bold leading-snug cursor-pointer open-detail" data-id="${esc(v.id)}">${esc(v.name)}</h2>
+            <div class="text-xs font-semibold text-[var(--primary)]">📍 ${esc(v.area || v.address || '場所未設定')}</div>
+            ${v.menu ? `<div class="text-xs font-semibold truncate">🍽 ${esc(v.menu)}</div>` : ''}
+            ${v.memo ? `<p class="text-xs text-[var(--muted-foreground)] line-clamp-2">${esc(v.memo)}</p>` : ''}
+            <div class="mt-auto pt-2.5 border-t border-[var(--border)] flex items-center justify-between gap-2">
+              <div class="flex gap-1.5">
+                <a href="${buildGmapsUrl(v)}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--content)] border border-[var(--border)]">Googleマップ</a>
+                <button type="button" data-pin="${esc(v.id)}" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--content)] border border-[var(--border)]">ピン</button>
+              </div>
+              <button type="button" class="open-detail px-3 py-1 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)]" data-id="${esc(v.id)}">詳細・SNS</button>
+            </div>
+          </div>
+        </article>
+      `).join('');
+    }
+
+    function renderMapSection() {
+      const mappable = state.visits.filter(v => validCoord(v.lat, v.lng));
+      document.getElementById('map-list-head').textContent = `${mappable.length}軒のマップピン（全${state.visits.length}軒）`;
+      document.getElementById('map-list').innerHTML = state.visits.map(v => `
+        <button type="button" data-map-item="${esc(v.id)}" class="w-full text-left flex items-center gap-2.5 p-2 rounded-xl border ${v.id === state.selectedId ? 'border-[var(--primary)] bg-[var(--content)]' : 'border-[var(--border)]'}">
+          ${v.photos?.[0] ? `<img src="${v.photos[0]}" class="w-12 h-12 rounded-lg object-cover shrink-0" />` : `<div class="w-12 h-12 rounded-lg bg-[var(--content)] flex items-center justify-center shrink-0">🍽</div>`}
+          <div class="min-w-0 flex-1">
+            <div class="text-xs font-bold truncate">${esc(v.name)}</div>
+            <div class="text-xs text-[var(--muted-foreground)] truncate">${stars(v.rating)} ・ ${esc(v.area || '')}</div>
+          </div>
+        </button>
+      `).join('');
+      renderVectorPins();
+    }
+
+    function renderVectorPins() {
+      const host = document.getElementById('vector-map');
+      const layer = document.getElementById('vm-pins-layer');
+      const w = host.clientWidth || 600;
+      const h = host.clientHeight || 440;
+      const scale = 18 * Math.pow(2, state.map.zoom - 8);
+      layer.innerHTML = '';
+
+      const landmarks = [
+        { name: '渋谷', lat: 35.658, lng: 139.7016 },
+        { name: '新宿', lat: 35.6896, lng: 139.7006 },
+        { name: '東京駅', lat: 35.6812, lng: 139.7671 },
+        { name: '谷中・上野', lat: 35.722, lng: 139.768 }
+      ];
+      landmarks.forEach(lm => {
+        const x = w / 2 + (lm.lng - state.map.centerLng) * scale;
+        const y = h / 2 - (lm.lat - state.map.centerLat) * scale;
+        const el = document.createElement('div');
+        el.className = 'absolute -translate-x-1/2 -translate-y-1/2 text-xs font-bold text-[var(--muted-foreground)] opacity-60 pointer-events-none';
+        el.style.left = `${x}px`; el.style.top = `${y}px`;
+        el.textContent = lm.name;
+        layer.appendChild(el);
+      });
+
+      state.visits.filter(v => validCoord(v.lat, v.lng)).forEach(v => {
+        const x = w / 2 + (v.lng - state.map.centerLng) * scale;
+        const y = h / 2 - (v.lat - state.map.centerLat) * scale;
+        const pin = document.createElement('button');
+        pin.type = 'button';
+        pin.className = `absolute -translate-x-1/2 -translate-y-full flex flex-col items-center cursor-pointer ${v.id === state.selectedId ? 'z-20 scale-110' : 'z-10'}`;
+        pin.style.left = `${x}px`; pin.style.top = `${y}px`;
+        pin.innerHTML = `
+          <div class="w-11 h-11 rounded-full border-2 ${v.id === state.selectedId ? 'border-amber-400' : 'border-white'} overflow-hidden shadow-md bg-[var(--primary)] flex items-center justify-center">
+            ${v.photos?.[0] ? `<img src="${v.photos[0]}" class="w-full h-full object-cover" />` : `<span class="text-white text-sm">🍽</span>`}
+          </div>
+          <span class="mt-0.5 px-2 py-0.5 rounded-full bg-[var(--card)] border border-[var(--border)] text-xs font-bold shadow-sm max-w-[120px] truncate">${esc(v.name)}</span>
+        `;
+        pin.addEventListener('click', (e) => { e.stopPropagation(); selectMapVisit(v); });
+        layer.appendChild(pin);
+      });
+    }
+
+    function selectMapVisit(v) {
+      state.selectedId = v.id;
+      if (validCoord(v.lat, v.lng)) {
+        state.map.centerLat = v.lat;
+        state.map.centerLng = v.lng;
+      }
+      renderMapSection();
+      const card = document.getElementById('map-floating-card');
+      card.classList.remove('hidden');
+      card.innerHTML = `
+        ${v.photos?.[0] ? `<img src="${v.photos[0]}" class="w-16 h-16 rounded-xl object-cover shrink-0" />` : ''}
+        <div class="min-w-0 flex-1 space-y-1">
+          <div class="text-sm font-bold truncate">${esc(v.name)}</div>
+          <div class="text-xs text-[var(--muted-foreground)] truncate">${stars(v.rating)} ・ ${esc(v.area || '')}</div>
+          <div class="flex flex-wrap gap-1.5">
+            <button type="button" id="mf-detail" class="px-2.5 py-1 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">詳細・SNS</button>
+            <a href="${buildDirUrl(v)}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--content)] border border-[var(--border)]">Googleマップ経路</a>
+          </div>
+        </div>
+        <button type="button" id="mf-close" class="w-7 h-7 rounded-full bg-[var(--content)] text-xs font-bold shrink-0">✕</button>
+      `;
+      document.getElementById('mf-detail').onclick = () => openDetail(v);
+      document.getElementById('mf-close').onclick = () => card.classList.add('hidden');
+    }
+
+    function renderSettings() {
+      const total = state.visits.length;
+      const photos = state.visits.reduce((s, v) => s + (v.photos?.length || 0), 0);
+      const pinned = state.visits.filter(v => validCoord(v.lat, v.lng)).length;
+      const avg = total ? (state.visits.reduce((s, v) => s + (v.rating || 0), 0) / total).toFixed(1) : '0.0';
+      document.getElementById('stats-grid').innerHTML = `
+        <div class="bg-[var(--content)] rounded-xl p-3"><div class="text-xl font-bold font-mono text-[var(--primary)]">${total}</div><div class="text-xs text-[var(--muted-foreground)]">記録店舗</div></div>
+        <div class="bg-[var(--content)] rounded-xl p-3"><div class="text-xl font-bold font-mono text-[var(--primary)]">${photos}</div><div class="text-xs text-[var(--muted-foreground)]">写真枚数</div></div>
+        <div class="bg-[var(--content)] rounded-xl p-3"><div class="text-xl font-bold font-mono text-[var(--primary)]">${pinned}</div><div class="text-xs text-[var(--muted-foreground)]">マップ登録</div></div>
+        <div class="bg-[var(--content)] rounded-xl p-3"><div class="text-xl font-bold font-mono text-[var(--primary)]">★${avg}</div><div class="text-xs text-[var(--muted-foreground)]">平均評価</div></div>
+      `;
+      document.getElementById('setting-hashtags').value = state.settings.hashtags;
+      document.getElementById('setting-gmaps-key').value = state.settings.gmapsKey;
+    }
+
+    function switchView(view) {
+      state.view = view;
+      ['timeline', 'map', 'settings'].forEach(v => {
+        document.getElementById(`view-${v}`).classList.toggle('hidden', v !== view);
+      });
+      document.querySelectorAll('.nav-tab').forEach(b => {
+        const on = b.dataset.view === view;
+        b.className = `nav-tab px-4 py-1.5 rounded-full text-xs font-bold transition ${on ? 'bg-[var(--card)] text-[var(--primary)] shadow-sm' : 'text-[var(--muted-foreground)]'}`;
+      });
+      document.querySelectorAll('.mb-tab').forEach(b => {
+        const on = b.dataset.view === view;
+        b.className = `mb-tab flex flex-col items-center py-1 text-xs font-bold ${on ? 'text-[var(--primary)]' : 'text-[var(--muted-foreground)]'}`;
+      });
+      if (view === 'map') setTimeout(renderVectorPins, 30);
+    }
+
+    function openEditor(v = null) {
+      document.getElementById('editor-title').textContent = v ? '記録を編集する' : 'お店を記録する';
+      document.getElementById('edit-id').value = v?.id || '';
+      document.getElementById('field-name').value = v?.name || '';
+      document.getElementById('field-category').innerHTML = CATEGORIES.map(c => `<option value="${c}" ${v?.category === c ? 'selected' : ''}>${c}</option>`).join('');
+      document.getElementById('field-date').value = v?.visitDate || new Date().toISOString().slice(0, 10);
+      document.getElementById('field-area').value = v?.area || '';
+      document.getElementById('field-price').value = v?.price || '';
+      document.getElementById('field-gmaps-url').value = v?.googleMapsUrl || '';
+      document.getElementById('field-address').value = v?.address || '';
+      document.getElementById('field-lat').value = validCoord(v?.lat, v?.lng) ? v.lat : '';
+      document.getElementById('field-lng').value = validCoord(v?.lat, v?.lng) ? v.lng : '';
+      document.getElementById('field-menu').value = v?.menu || '';
+      document.getElementById('field-memo').value = v?.memo || '';
+      document.getElementById('field-tags').value = (v?.tags || []).join(', ');
+      state.editorPhotos = [...(v?.photos || [])];
+      renderEditorThumbs();
+      setRating(v?.rating || 5);
+      document.getElementById('modal-editor').classList.remove('hidden');
+    }
+
+    function setRating(n) {
+      state.editorRating = n;
+      document.querySelectorAll('.star-btn').forEach(b => {
+        b.style.color = Number(b.dataset.val) <= n ? '#F59E0B' : 'var(--border)';
+      });
+      document.getElementById('star-score-label').textContent = `${n} / 5`;
+    }
+
+    function renderEditorThumbs() {
+      document.getElementById('photo-thumbs').innerHTML = state.editorPhotos.map((src, i) => `
+        <div class="relative w-20 h-20 rounded-xl overflow-hidden border border-[var(--border)]">
+          <img src="${src}" class="w-full h-full object-cover" />
+          <button type="button" data-rm-photo="${i}" class="absolute top-1 right-1 w-5 h-5 rounded-full bg-black/70 text-white text-xs">✕</button>
+        </div>
+      `).join('');
+    }
+
+    function openDetail(v) {
+      state.selectedId = v.id;
+      document.getElementById('detail-title').textContent = v.name;
+      const shareTxt = buildShareText(v);
+      document.getElementById('detail-body').innerHTML = `
+        ${v.photos?.length ? `<div class="grid grid-cols-1 sm:grid-cols-2 gap-2">${v.photos.map(p => `<img src="${p}" class="w-full aspect-[4/3] object-cover rounded-xl border border-[var(--border)]" />`).join('')}</div>` : ''}
+        <div class="space-y-1.5">
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <span class="px-2.5 py-0.5 rounded-full bg-[var(--content)] border border-[var(--border)] font-bold">${esc(v.category)}</span>
+            ${v.area ? `<span class="px-2.5 py-0.5 rounded-full bg-[var(--content)] font-semibold text-[var(--primary)]">📍 ${esc(v.area)}</span>` : ''}
+            <span class="font-mono text-[var(--muted-foreground)]">${esc(v.visitDate)}</span>
+          </div>
+          <div class="text-sm font-bold text-amber-500">${stars(v.rating)} <span class="text-[var(--foreground)]">(${v.rating}/5)</span> ${v.price ? `・ ¥${Number(v.price).toLocaleString()}` : ''}</div>
+          ${v.menu ? `<div class="text-sm font-semibold">🍽 ${esc(v.menu)}</div>` : ''}
+          ${v.memo ? `<p class="text-sm text-[var(--muted-foreground)] whitespace-pre-line">${esc(v.memo)}</p>` : ''}
+        </div>
+
+        <div class="bg-[var(--content)] border border-[var(--border)] rounded-xl p-3 space-y-2">
+          <div class="text-xs font-bold">📍 Googleマップ・アクセス</div>
+          ${v.address ? `<div class="text-xs text-[var(--muted-foreground)]">${esc(v.address)}</div>` : ''}
+          <div class="flex flex-wrap gap-2">
+            <a href="${buildGmapsUrl(v)}" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">Googleマップで開く</a>
+            <a href="${buildDirUrl(v)}" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-[var(--card)] border border-[var(--border)]">徒歩ルート案内</a>
+          </div>
+        </div>
+
+        <div class="bg-[var(--content)] border border-[var(--border)] rounded-xl p-3 space-y-2">
+          <div class="text-xs font-bold">📣 SNSで共有</div>
+          <textarea id="detail-share-text" rows="3" class="w-full bg-[var(--card)] border border-[var(--border)] rounded-xl p-2 text-xs">${esc(shareTxt)}</textarea>
+          <div class="flex flex-wrap gap-2">
+            <button type="button" id="btn-x" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-black text-white">𝕏 投稿</button>
+            <button type="button" id="btn-line" class="px-3 py-1.5 rounded-xl text-xs font-bold text-white" style="background:#06C755">LINE 送信</button>
+            <button type="button" id="btn-ig" class="px-3 py-1.5 rounded-xl text-xs font-bold text-white" style="background:linear-gradient(135deg,#F58529,#DD2A7B,#8134AF)">Instagramカード作成</button>
+            <button type="button" id="btn-copy" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-[var(--card)] border border-[var(--border)]">コピー</button>
+          </div>
+        </div>
+      `;
+
+      document.getElementById('btn-detail-edit').onclick = () => {
+        document.getElementById('modal-detail').classList.add('hidden');
+        openEditor(v);
+      };
+      document.getElementById('btn-detail-delete').onclick = async () => {
+        await removeVisit(v.id);
+        state.visits = await getAllVisits();
+        document.getElementById('modal-detail').classList.add('hidden');
+        renderAll();
+        toast('記録を削除しました');
+      };
+      const getTxt = () => document.getElementById('detail-share-text').value;
+      document.getElementById('btn-x').onclick = () => window.open(`https://twitter.com/intent/tweet?text=${encodeURIComponent(getTxt())}`, '_blank', 'noopener');
+      document.getElementById('btn-line').onclick = () => window.open(`https://line.me/R/msg/text/?${encodeURIComponent(getTxt())}`, '_blank', 'noopener');
+      document.getElementById('btn-copy').onclick = async () => { await navigator.clipboard.writeText(getTxt()); toast('テキストをコピーしました'); };
+      document.getElementById('btn-ig').onclick = () => { state.ig.visit = v; document.getElementById('modal-ig-studio').classList.remove('hidden'); drawIgCard(); };
+      document.getElementById('modal-detail').classList.remove('hidden');
+    }
+
+    async function drawIgCard() {
+      const v = state.ig.visit;
+      if (!v) return;
+      const canvas = document.getElementById('ig-canvas');
+      const w = 1080, h = state.ig.aspect === 'square' ? 1080 : 1350;
+      canvas.width = w; canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      const pMap = {
+        editorial: { bg: '#FAF6EF', card: '#FFFFFF', ink: '#1F1B18', muted: '#6E655E', accent: '#C84B31', border: '#E6DDD0' },
+        polaroid: { bg: '#EAE2D6', card: '#FFFFFF', ink: '#221E1B', muted: '#756C64', accent: '#346751', border: '#DCD3C6' },
+        night: { bg: '#161412', card: '#211D1A', ink: '#FAF6F0', muted: '#B6ADA4', accent: '#EE6F57', border: '#38312B' }
+      };
+      const p = pMap[state.ig.template];
+      ctx.fillStyle = p.bg; ctx.fillRect(0, 0, w, h);
+      const pad = 58, cw = w - pad * 2, ch = h - pad * 2;
+      ctx.fillStyle = p.card; ctx.strokeStyle = p.border; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.roundRect(pad, pad, cw, ch, 28); ctx.fill(); ctx.stroke();
+
+      const ip = 36, px = pad + ip, py = pad + ip, pw = cw - ip * 2, ph = Math.round(ch * 0.56);
+      ctx.save(); ctx.beginPath(); ctx.roundRect(px, py, pw, ph, 20); ctx.clip();
+      if (v.photos?.[0]) {
+        const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = v.photos[0]; }).catch(() => null);
+        if (img) {
+          const ir = img.width / img.height, br = pw / ph;
+          let sx = 0, sy = 0, sw = img.width, sh = img.height;
+          if (ir > br) { sw = img.height * br; sx = (img.width - sw) / 2; } else { sh = img.width / br; sy = (img.height - sh) / 2; }
+          ctx.drawImage(img, sx, sy, sw, sh, px, py, pw, ph);
+        }
+      } else {
+        ctx.fillStyle = p.bg; ctx.fillRect(px, py, pw, ph);
+      }
+      ctx.restore();
+
+      let y = py + ph + 64;
+      ctx.font = '700 32px sans-serif'; ctx.fillStyle = '#E09117';
+      ctx.fillText(stars(v.rating), px, y);
+      ctx.font = '700 26px sans-serif'; ctx.fillStyle = p.accent;
+      if (v.area) { ctx.textAlign = 'right'; ctx.fillText(`📍 ${v.area}`, px + pw, y); ctx.textAlign = 'left'; }
+      y += 62;
+      ctx.font = '800 44px sans-serif'; ctx.fillStyle = p.ink;
+      ctx.fillText(v.name.slice(0, 18), px, y);
+      y += 50;
+      if (v.menu) {
+        ctx.font = '700 28px sans-serif'; ctx.fillStyle = p.accent;
+        ctx.fillText(`🍽 ${v.menu.slice(0, 24)}`, px, y);
+        y += 46;
+      }
+      if (v.memo) {
+        ctx.font = '400 26px sans-serif'; ctx.fillStyle = p.muted;
+        ctx.fillText(v.memo.slice(0, 28), px, y);
+        if (v.memo.length > 28) ctx.fillText(v.memo.slice(28, 56), px, y + 36);
+      }
+      ctx.font = '700 22px sans-serif'; ctx.fillStyle = p.accent;
+      ctx.fillText('もぐログ | 食べ歩きジャーナル', px, pad + ch - 34);
+    }
+
+    // Event Bindings
+    document.addEventListener('click', async (e) => {
+      const nav = e.target.closest('[data-view]');
+      if (nav) { switchView(nav.dataset.view); return; }
+      const cat = e.target.closest('[data-cat]');
+      if (cat) { state.category = cat.dataset.cat; renderAll(); return; }
+      const det = e.target.closest('.open-detail');
+      if (det) { const v = state.visits.find(x => x.id === det.dataset.id); if (v) openDetail(v); return; }
+      const pin = e.target.closest('[data-pin]');
+      if (pin) { const v = state.visits.find(x => x.id === pin.dataset.pin); if (v) { switchView('map'); selectMapVisit(v); } return; }
+      const mi = e.target.closest('[data-map-item]');
+      if (mi) { const v = state.visits.find(x => x.id === mi.dataset.mapItem); if (v) selectMapVisit(v); return; }
+      const cls = e.target.closest('[data-close]');
+      if (cls) { document.getElementById(cls.dataset.close).classList.add('hidden'); return; }
+      const rm = e.target.closest('[data-rm-photo]');
+      if (rm) { state.editorPhotos.splice(Number(rm.dataset.rmPhoto), 1); renderEditorThumbs(); return; }
+      const sb = e.target.closest('.star-btn');
+      if (sb) { setRating(Number(sb.dataset.val)); return; }
+      const tpl = e.target.closest('.ig-tpl');
+      if (tpl) {
+        state.ig.template = tpl.dataset.tpl;
+        document.querySelectorAll('.ig-tpl').forEach(b => b.className = `ig-tpl px-2.5 py-1 rounded-lg text-xs font-bold ${b === tpl ? 'bg-[var(--card)]' : 'text-[var(--muted-foreground)]'}`);
+        drawIgCard(); return;
+      }
+      const asp = e.target.closest('.ig-asp');
+      if (asp) {
+        state.ig.aspect = asp.dataset.asp;
+        document.querySelectorAll('.ig-asp').forEach(b => b.className = `ig-asp px-2.5 py-1 rounded-lg text-xs font-bold ${b === asp ? 'bg-[var(--card)]' : 'text-[var(--muted-foreground)]'}`);
+        drawIgCard(); return;
+      }
+    });
+
+    document.getElementById('search-input').addEventListener('input', (e) => { state.search = e.target.value.trim().toLowerCase(); renderTimeline(); });
+    document.getElementById('rating-filter').addEventListener('change', (e) => { state.minRating = Number(e.target.value) || 0; renderTimeline(); });
+    document.getElementById('sort-select').addEventListener('change', (e) => { state.sortBy = e.target.value; renderTimeline(); });
+    document.getElementById('btn-add-top').addEventListener('click', () => openEditor());
+    document.getElementById('btn-empty-add').addEventListener('click', () => openEditor());
+    document.getElementById('btn-empty-sample').addEventListener('click', async () => { localStorage.removeItem(SEED_FLAG); await initData(); toast('サンプルを復元しました'); });
+    document.getElementById('btn-restore-samples').addEventListener('click', async () => { localStorage.removeItem(SEED_FLAG); for (const s of SAMPLE_VISITS) await putVisit(s); state.visits = await getAllVisits(); renderAll(); toast('サンプルを復元しました'); });
+    document.getElementById('btn-clear-all').addEventListener('click', async () => { await clearVisits(); state.visits = []; renderAll(); toast('全データを削除しました'); });
+
+    document.getElementById('photo-dropzone').addEventListener('click', () => document.getElementById('photo-input').click());
+    document.getElementById('photo-input').addEventListener('change', async (e) => {
+      for (const file of Array.from(e.target.files || [])) {
+        const dataUrl = await new Promise((res) => {
+          const r = new FileReader();
+          r.onload = () => {
+            const img = new Image();
+            img.onload = () => {
+              const max = 1000;
+              let w = img.width, h = img.height;
+              if (w > max || h > max) { if (w >= h) { h = Math.round(h * max / w); w = max; } else { w = Math.round(w * max / h); h = max; } }
+              const c = document.createElement('canvas'); c.width = w; c.height = h;
+              c.getContext('2d').drawImage(img, 0, 0, w, h);
+              res(c.toDataURL('image/jpeg', 0.8));
+            };
+            img.src = r.result;
+          };
+          r.readAsDataURL(file);
+        });
+        state.editorPhotos.push(dataUrl);
+      }
+      renderEditorThumbs();
+      e.target.value = '';
+    });
+
+    document.getElementById('btn-parse-gmaps').addEventListener('click', () => {
+      const p = parseMapsInput(document.getElementById('field-gmaps-url').value);
+      if (validCoord(p.lat, p.lng)) {
+        document.getElementById('field-lat').value = p.lat;
+        document.getElementById('field-lng').value = p.lng;
+        if (p.placeName && !document.getElementById('field-name').value) document.getElementById('field-name').value = p.placeName;
+        toast('GoogleマップURLから座標を読み取りました');
+      } else {
+        toast('URLまたは「緯度, 経度」から座標を読み取れませんでした');
+      }
+    });
+
+    document.getElementById('btn-gps-now').addEventListener('click', () => {
+      if (!navigator.geolocation) return toast('位置情報非対応です');
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          document.getElementById('field-lat').value = pos.coords.latitude.toFixed(6);
+          document.getElementById('field-lng').value = pos.coords.longitude.toFixed(6);
+          toast('現在地を取得しました');
+        },
+        () => toast('位置情報の取得に失敗しました')
+      );
+    });
+
+    document.getElementById('btn-open-gmaps-search').addEventListener('click', () => {
+      const q = [document.getElementById('field-name').value, document.getElementById('field-area').value].filter(Boolean).join(' ') || '近くの飲食店';
+      window.open(`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q)}`, '_blank', 'noopener');
+    });
+
+    document.getElementById('visit-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const id = document.getElementById('edit-id').value;
+      const lat = parseFloat(document.getElementById('field-lat').value);
+      const lng = parseFloat(document.getElementById('field-lng').value);
+      const saved = await putVisit({
+        id: id || undefined,
+        name: document.getElementById('field-name').value.trim(),
+        category: document.getElementById('field-category').value,
+        visitDate: document.getElementById('field-date').value,
+        area: document.getElementById('field-area').value.trim(),
+        price: document.getElementById('field-price').value ? Number(document.getElementById('field-price').value) : null,
+        googleMapsUrl: document.getElementById('field-gmaps-url').value.trim(),
+        address: document.getElementById('field-address').value.trim(),
+        lat: Number.isFinite(lat) ? lat : null,
+        lng: Number.isFinite(lng) ? lng : null,
+        rating: state.editorRating,
+        menu: document.getElementById('field-menu').value.trim(),
+        memo: document.getElementById('field-memo').value.trim(),
+        tags: document.getElementById('field-tags').value.split(/[,、\s]+/).map(s => s.replace(/^#/, '').trim()).filter(Boolean),
+        photos: [...state.editorPhotos]
+      });
+      state.visits = await getAllVisits();
+      document.getElementById('modal-editor').classList.add('hidden');
+      renderAll();
+      toast(`「${saved.name}」を保存しました`);
+    });
+
+    // Vector map drag & zoom
+    const vmap = document.getElementById('vector-map');
+    vmap.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('button')) return;
+      state.map.dragging = true; state.map.sx = e.clientX; state.map.sy = e.clientY;
+      state.map.olat = state.map.centerLat; state.map.olng = state.map.centerLng;
+      vmap.setPointerCapture(e.pointerId);
+    });
+    vmap.addEventListener('pointermove', (e) => {
+      if (!state.map.dragging) return;
+      const scale = 18 * Math.pow(2, state.map.zoom - 8);
+      state.map.centerLng = state.map.olng - (e.clientX - state.map.sx) / scale;
+      state.map.centerLat = state.map.olat + (e.clientY - state.map.sy) / scale;
+      renderVectorPins();
+    });
+    vmap.addEventListener('pointerup', () => { state.map.dragging = false; });
+    document.getElementById('vm-zoom-in').addEventListener('click', () => { state.map.zoom = Math.min(17, state.map.zoom + 1); renderVectorPins(); });
+    document.getElementById('vm-zoom-out').addEventListener('click', () => { state.map.zoom = Math.max(5, state.map.zoom - 1); renderVectorPins(); });
+    document.getElementById('btn-map-fit').addEventListener('click', () => { state.map.centerLat = 35.685; state.map.centerLng = 139.725; state.map.zoom = 12; renderVectorPins(); });
+    document.getElementById('btn-map-locate').addEventListener('click', () => {
+      if (!navigator.geolocation) return toast('位置情報非対応です');
+      navigator.geolocation.getCurrentPosition(pos => {
+        state.map.centerLat = pos.coords.latitude; state.map.centerLng = pos.coords.longitude; state.map.zoom = 14;
+        renderVectorPins(); toast('現在地へ移動しました');
+      }, () => toast('現在地を取得できませんでした'));
+    });
+
+    document.getElementById('btn-ig-download').addEventListener('click', () => {
+      const c = document.getElementById('ig-canvas');
+      const a = document.createElement('a');
+      a.download = `${state.ig.visit?.name || 'mogulog'}_card.png`;
+      a.href = c.toDataURL('image/png');
+      a.click();
+      toast('PNG画像をダウンロードしました');
+    });
+    document.getElementById('btn-ig-share').addEventListener('click', async () => {
+      if (!navigator.share) return toast('このブラウザでは共有シートに対応していません（PNG保存をご利用ください）');
+      const c = document.getElementById('ig-canvas');
+      const blob = await new Promise(r => c.toBlob(r, 'image/png'));
+      const file = new File([blob], 'mogulog-card.png', { type: 'image/png' });
+      await navigator.share({ title: state.ig.visit?.name, text: buildShareText(state.ig.visit), files: [file] }).catch(() => {});
+    });
+
+    document.getElementById('btn-export-json').addEventListener('click', () => {
+      const blob = new Blob([JSON.stringify({ app: 'mogulog', exportedAt: new Date().toISOString(), visits: state.visits }, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a'); a.href = url; a.download = `mogulog-backup-${new Date().toISOString().slice(0, 10)}.json`; a.click();
+      URL.revokeObjectURL(url);
+      toast('JSONを書き出しました');
+    });
+
+    document.getElementById('input-import-json').addEventListener('change', async (e) => {
+      const file = e.target.files?.[0]; if (!file) return;
+      try {
+        const parsed = JSON.parse(await file.text());
+        const list = Array.isArray(parsed) ? parsed : parsed.visits;
+        if (!Array.isArray(list)) throw new Error('形式が不正です');
+        for (const item of list) if (item?.name) await putVisit(item);
+        state.visits = await getAllVisits();
+        renderAll();
+        toast(`${list.length}件インポートしました`);
+      } catch (err) { toast(`読込エラー: ${err.message}`); }
+      e.target.value = '';
+    });
+
+    document.getElementById('settings-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      state.settings = {
+        hashtags: document.getElementById('setting-hashtags').value.trim() || '#食べ歩き #もぐログ',
+        gmapsKey: document.getElementById('setting-gmaps-key').value.trim()
+      };
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(state.settings));
+      toast('設定を保存しました');
+    });
+
+    window.addEventListener('themechange', () => {
+      if (!document.getElementById('modal-ig-studio').classList.contains('hidden')) drawIgCard();
+    });
+
+    initData();
+  </script>
+</body>
+</html>

@@ -1,0 +1,693 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>もぐログ | 食べ歩き記録＆マップアプリ</title>
+  <meta name="description" content="食べ歩きしたお店の写真・Googleマップの位置・感想を記録し、X・LINE・Instagramに共有できる食べ歩きジャーナルPWA。" />
+  <meta name="theme-color" content="#C84B31" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="もぐログ" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/png" href="./assets/icon-192.png" />
+  <link rel="apple-touch-icon" sizes="192x192" href="./assets/icon-192.png" />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Zen+Kaku+Gothic+New:wght@400;500;700;900&display=swap" rel="stylesheet" />
+
+  <!-- Leaflet CSS/JS (falls back seamlessly to built-in offline vector map if unavailable) -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <script defer src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+
+  <link rel="stylesheet" href="./styles.css" />
+  <script type="module" src="./js/app.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="topbar-inner">
+        <a href="#timeline" class="brand" id="brand-home">
+          <img src="./assets/icon-192.png" alt="もぐログ" class="brand-icon" />
+          <div class="brand-text">
+            <span class="brand-title">もぐログ</span>
+            <span class="brand-sub">食べ歩き記録＆マップ</span>
+          </div>
+        </a>
+
+        <nav class="desktop-nav" aria-label="メインナビゲーション">
+          <button type="button" class="nav-pill is-active" data-view="timeline">記録一覧</button>
+          <button type="button" class="nav-pill" data-view="map">食べ歩きマップ</button>
+          <button type="button" class="nav-pill" data-view="settings">データ・設定</button>
+          <button type="button" class="nav-pill" data-view="guide">使い方</button>
+        </nav>
+
+        <div class="topbar-actions">
+          <div class="mini-stats" id="mini-stats" aria-label="記録サマリー"></div>
+          <button type="button" class="btn btn-secondary btn-xs" id="btn-sync-top" hidden title="Googleドライブと同期">
+            ↻ 同期
+          </button>
+          <button type="button" class="btn btn-secondary btn-xs" id="btn-install-pwa" hidden title="アプリとしてインストール">
+            ＋ アプリ追加
+          </button>
+          <button type="button" class="icon-btn" id="btn-open-guide-top" aria-label="使い方マニュアルを開く" title="使い方マニュアル">
+            <span>？</span>
+          </button>
+          <button type="button" class="icon-btn" id="theme-toggle" aria-label="テーマ切り替え" title="ライト/ダーク切り替え">
+            <span id="theme-icon">☾</span>
+          </button>
+          <button type="button" class="btn btn-primary desktop-only" id="btn-open-add-top">
+            ＋ お店を記録
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Views -->
+    <main class="main-content">
+      <!-- TIMELINE VIEW -->
+      <section id="view-timeline" class="view is-active" aria-labelledby="timeline-heading">
+        <div class="view-header">
+          <div>
+            <h1 id="timeline-heading" class="page-title">食べ歩きタイムライン</h1>
+            <p class="page-subtitle">訪れたお店の美味しい記憶と場所をあとからすぐに見返せます</p>
+          </div>
+        </div>
+
+        <div id="sample-notice-banner" class="sample-banner" hidden>
+          <div class="sample-banner-text">
+            <strong>📌 サンプル店舗を表示中（動作確認用ダミーデータ）</strong>
+            <p>「サンプル」バッジが付いている4軒は初期サンプルです。自由に編集・削除できるほか、右のボタンでサンプルのみ一括削除できます。</p>
+          </div>
+          <div class="sample-banner-actions">
+            <button type="button" class="btn btn-secondary btn-xs" id="btn-open-guide-from-banner">📖 使い方を見る</button>
+            <button type="button" class="btn btn-danger-outline btn-xs" id="btn-remove-samples">サンプルのみ削除</button>
+          </div>
+        </div>
+
+        <div class="filter-panel">
+          <div class="search-row">
+            <div class="search-box">
+              <span class="search-icon" aria-hidden="true">⌕</span>
+              <input
+                type="search"
+                id="search-input"
+                placeholder="店名・エリア・メニュー・タグで検索... ( / でフォーカス)"
+                aria-label="お店を検索"
+              />
+            </div>
+
+            <div class="select-group">
+              <select id="rating-filter" aria-label="評価で絞り込み">
+                <option value="0">評価：すべて</option>
+                <option value="5">★5 のみ</option>
+                <option value="4">★4 以上</option>
+                <option value="3">★3 以上</option>
+              </select>
+
+              <select id="sort-select" aria-label="並び替え">
+                <option value="newest">訪問日が新しい順</option>
+                <option value="rating">評価が高い順</option>
+                <option value="nearest">現在地から近い順</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="category-chips" id="category-chips" role="tablist" aria-label="ジャンル絞り込み"></div>
+        </div>
+
+        <div id="visits-grid" class="visits-grid"></div>
+
+        <div id="empty-state" class="empty-state" hidden>
+          <div class="empty-illustration">🍜</div>
+          <h2>まだ記録がありません</h2>
+          <p>「＋ お店を記録」から、今日見つけた美味しいお店の写真と場所を残しましょう。</p>
+          <div class="empty-actions">
+            <button type="button" class="btn btn-primary" id="btn-empty-add">最初のお店を記録する</button>
+            <button type="button" class="btn btn-secondary" id="btn-empty-sample">サンプルデータを読み込む</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- MAP VIEW -->
+      <section id="view-map" class="view" aria-labelledby="map-heading">
+        <div class="view-header compact-header">
+          <div>
+            <h1 id="map-heading" class="page-title">食べ歩きマップ＆お店検索</h1>
+            <p class="page-subtitle">Googleマップ連携でお店や周辺グルメを検索し、そのまま食べ歩き記録に追加できます</p>
+          </div>
+          <div class="map-header-actions">
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-map-locate">◎ 現在地へ</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-map-fit">全体表示</button>
+          </div>
+        </div>
+
+        <!-- Place Search Toolbar -->
+        <div class="map-search-panel">
+          <form id="map-place-search-form" class="map-search-row">
+            <div class="search-box">
+              <span class="search-icon" aria-hidden="true">🔍</span>
+              <input
+                type="search"
+                id="map-place-query"
+                placeholder="店名・駅名・エリア・グルメで検索（例：渋谷 ラーメン、表参道 抹茶）"
+                aria-label="Googleマップ連携でお店を検索"
+              />
+            </div>
+            <div class="map-search-btns">
+              <button type="submit" class="btn btn-primary btn-sm" id="btn-map-place-search">お店を検索</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-map-nearby">📍 周辺を探す</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-map-open-gmaps">↗ Googleマップで開く</button>
+            </div>
+          </form>
+          <div class="map-quick-genres" id="map-quick-genres">
+            <span class="quick-label">クイック検索：</span>
+            <button type="button" class="chip" data-place-genre="ラーメン">ラーメン</button>
+            <button type="button" class="chip" data-place-genre="カフェ">カフェ</button>
+            <button type="button" class="chip" data-place-genre="パン屋">パン屋</button>
+            <button type="button" class="chip" data-place-genre="焼き鳥 居酒屋">焼き鳥・居酒屋</button>
+            <button type="button" class="chip" data-place-genre="スイーツ">スイーツ</button>
+            <span class="search-engine-badge" id="search-engine-badge"></span>
+          </div>
+        </div>
+
+        <div class="map-workspace">
+          <div class="map-stage">
+            <div id="main-map-canvas" class="map-canvas" aria-label="記録したお店の地図"></div>
+            <div id="map-selected-card" class="map-floating-card" hidden></div>
+          </div>
+
+          <aside class="map-sidebar" aria-label="マップ上の店舗リスト">
+            <div class="map-sidebar-head map-sidebar-tabs">
+              <div class="segmented" id="map-sidebar-seg">
+                <button type="button" class="seg-btn is-active" data-map-tab="visits" id="map-tab-visits">記録済み (0)</button>
+                <button type="button" class="seg-btn" data-map-tab="search" id="map-tab-search">検索結果 (0)</button>
+              </div>
+              <button type="button" class="btn btn-ghost btn-xs" id="btn-clear-map-search" hidden>クリア</button>
+            </div>
+            <div id="map-count-label" class="map-subcount">0軒のピン</div>
+            <div id="map-list" class="map-list"></div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- SETTINGS & BACKUP VIEW -->
+      <section id="view-settings" class="view" aria-labelledby="settings-heading">
+        <div class="view-header">
+          <div>
+            <h1 id="settings-heading" class="page-title">データ管理・マルチデバイス設定</h1>
+            <p class="page-subtitle">Mac・PC・スマホのブラウザからアプリとして使え、Googleドライブ経由で記録を同期できます</p>
+          </div>
+        </div>
+
+        <div class="settings-grid">
+          <div class="panel-card">
+            <h2 class="panel-title">あなたの食べ歩き統計</h2>
+            <div id="stats-breakdown" class="stats-breakdown"></div>
+          </div>
+
+          <div class="panel-card">
+            <div class="panel-head-row">
+              <h2 class="panel-title">Mac・PC・スマホでアプリとして使う</h2>
+              <span class="status-pill" id="pwa-status-badge">ブラウザ表示</span>
+            </div>
+            <p class="panel-desc" id="pwa-install-desc">ホーム画面やデスクトップに追加すると、通常のアプリのように全画面・オフラインで快適に起動できます。</p>
+            <div class="btn-stack">
+              <button type="button" class="btn btn-primary" id="btn-install-pwa-card">この端末にアプリをインストール</button>
+              <button type="button" class="btn btn-secondary" id="btn-share-app-url">他の端末で開く用URLを共有 / コピー</button>
+            </div>
+            <details class="guide-details">
+              <summary>OSごとのインストール手順を見る（iPhone / Android / Mac / Windows）</summary>
+              <ul class="guide-list">
+                <li><strong>iPhone / iPad（Safari）</strong>：画面下の「共有（□↑）」→「ホーム画面に追加」</li>
+                <li><strong>Android（Chrome）</strong>：右上メニュー「⋮」→「アプリをインストール」または「ホーム画面に追加」</li>
+                <li><strong>Mac（Safari）</strong>：メニューバー「ファイル」→「Dockに追加」</li>
+                <li><strong>Mac / Windows PC（Chrome・Edge）</strong>：アドレスバー右側の「インストール」アイコンをクリック</li>
+              </ul>
+            </details>
+          </div>
+
+          <div class="panel-card panel-span-full">
+            <div class="panel-head-row">
+              <h2 class="panel-title">Googleドライブ 端末間クラウド同期</h2>
+              <span class="status-pill" id="sync-status-badge">未設定</span>
+            </div>
+            <p class="panel-desc">同じGoogleアカウントとクライアントIDを設定すると、Mac・PC・スマホ間で店舗データ・写真・削除履歴を自動マージ同期します（データはあなたのGoogleドライブ専用領域に保存されます）。</p>
+
+            <div class="sync-grid">
+              <div class="settings-form">
+                <label class="field">
+                  <span>Google OAuth クライアントID</span>
+                  <input type="text" id="setting-gclient-id" placeholder="例：1234567890-xxxx.apps.googleusercontent.com" autocomplete="off" />
+                </label>
+
+                <label class="check-row">
+                  <input type="checkbox" id="setting-auto-sync" />
+                  <span>記録の保存・削除・起動時に自動でGoogleドライブと同期する</span>
+                </label>
+
+                <div class="sync-meta-line" id="sync-last-time">最終同期：未同期</div>
+              </div>
+
+              <div class="btn-stack">
+                <button type="button" class="btn btn-primary" id="btn-sync-now">Googleドライブと今すぐ同期</button>
+                <button type="button" class="btn btn-secondary" id="btn-share-sync-setup">他の端末へ同期設定リンクを共有 / コピー</button>
+                <button type="button" class="btn btn-ghost" id="btn-sync-disconnect">Google接続を解除</button>
+              </div>
+            </div>
+
+            <details class="guide-details">
+              <summary>初回セットアップ手順（無料・約3分 / クライアントIDの取得方法）</summary>
+              <ol class="guide-list">
+                <li><a href="https://console.cloud.google.com/" target="_blank" rel="noopener noreferrer">Google Cloud Console</a> で新規プロジェクトを作成し、「Google Drive API」を有効化します。</li>
+                <li>「Google Auth Platform（OAuth同意画面）」を「外部」で作成し、テストユーザーに自分のGmailアドレスを追加します（スコープに <code>drive.appdata</code> を使用）。</li>
+                <li>「認証情報 → OAuthクライアントIDを作成 → ウェブアプリケーション」を選び、「承認済みのJavaScript生成元」にこのアプリのURL（例：<code>https://yourname.github.io</code>）を登録します。</li>
+                <li>発行されたクライアントIDを上の欄に貼り付けて保存し、「Googleドライブと今すぐ同期」を押します。「他端末へ同期設定リンクを共有」でスマホにもワンタップで同じIDを送れます。</li>
+              </ol>
+            </details>
+          </div>
+
+          <div class="panel-card">
+            <h2 class="panel-title">バックアップ / 端末間データ移行（JSON）</h2>
+            <p class="panel-desc">Google連携を使わない場合でも、写真込みのJSONファイルをAirDrop・LINE・Googleドライブ経由で他の端末へ送ってそのまま復元（重複せずスマート統合）できます。</p>
+            <div class="btn-stack">
+              <button type="button" class="btn btn-primary" id="btn-share-json">他の端末へデータを送る（共有 / 保存）</button>
+              <button type="button" class="btn btn-secondary" id="btn-export-json">JSONバックアップを書き出す</button>
+              <label class="btn btn-secondary file-btn">
+                JSONファイルから復元（スマート統合）
+                <input type="file" id="input-import-json" accept="application/json,.json" hidden />
+              </label>
+              <button type="button" class="btn btn-ghost" id="btn-restore-samples">サンプルデータを復元</button>
+              <button type="button" class="btn btn-danger-outline" id="btn-clear-all">すべての記録を削除</button>
+            </div>
+          </div>
+
+          <div class="panel-card">
+            <h2 class="panel-title">SNS・Googleマップ連携設定</h2>
+            <form id="settings-form" class="settings-form">
+              <label class="field">
+                <span>X / SNS共有時のデフォルトハッシュタグ</span>
+                <input type="text" id="setting-hashtags" placeholder="#食べ歩き #もぐログ #グルメ記録" />
+              </label>
+
+              <label class="field">
+                <span>Google Maps API キー（任意：Places店舗検索 ＋ 公式地図埋め込み）</span>
+                <input type="password" id="setting-gmaps-key" placeholder="未設定でもスポット検索・Googleマップ連携は利用できます" autocomplete="off" />
+                <small class="field-hint">Maps JavaScript API・Places API・Maps Embed API を有効にしたキーを設定すると、Googleマップ公式の店舗検索（★評価・営業状況・Place ID付き）と詳細画面の公式地図埋め込みが利用できます。未設定でもアプリ内スポット検索・URL解析・Googleマップ連携はすべて動作します。</small>
+              </label>
+
+              <div class="sns-btn-row">
+                <button type="submit" class="btn btn-primary">設定を保存</button>
+                <button type="button" class="btn btn-secondary" data-guide-jump="guide-maps-api">📖 APIキー取得・公開時の注意点を見る</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <!-- USER MANUAL / GUIDE VIEW -->
+      <section id="view-guide" class="view" aria-labelledby="guide-heading">
+        <div class="view-header">
+          <div>
+            <h1 id="guide-heading" class="page-title">もぐログ 使用マニュアル</h1>
+            <p class="page-subtitle">基本操作から Mac・PC・スマホでのアプリ化、Googleドライブ同期・API設定までいつでも確認できます</p>
+          </div>
+        </div>
+
+        <div class="guide-toolbar">
+          <div class="search-box">
+            <span class="search-icon" aria-hidden="true">🔍</span>
+            <input
+              type="search"
+              id="guide-search-input"
+              placeholder="マニュアル内を検索（例：API、iPhone、同期、サンプル、共有）..."
+              aria-label="マニュアルを検索"
+            />
+          </div>
+          <div class="category-chips" id="guide-toc-chips">
+            <button type="button" class="chip" data-guide-target="guide-basics">1. 基本の使い方</button>
+            <button type="button" class="chip" data-guide-target="guide-search">2. お店検索・Googleマップ</button>
+            <button type="button" class="chip" data-guide-target="guide-pwa">3. Mac・PC・スマホ設定</button>
+            <button type="button" class="chip" data-guide-target="guide-sync">4. Googleドライブ同期</button>
+            <button type="button" class="chip" data-guide-target="guide-maps-api">5. Maps API と公開安全性</button>
+            <button type="button" class="chip" data-guide-target="guide-faq">6. よくある質問</button>
+          </div>
+        </div>
+
+        <div class="guide-sections" id="guide-sections">
+          <article class="panel-card guide-card" id="guide-basics">
+            <div class="panel-head-row">
+              <h2 class="panel-title">1. 基本の使い方（記録・写真・SNS共有・サンプル管理）</h2>
+              <span class="status-pill is-ok">API不要</span>
+            </div>
+            <div class="guide-body">
+              <ul class="guide-step-list">
+                <li><strong>サンプルデータについて：</strong>初回起動時に表示される <span class="sample-pill">サンプル</span> バッジ付きのお店は動作確認用のダミー店舗です。一覧上部の「サンプルのみ削除」から、自分が記録したお店を残したまま一括削除できます（「データ・設定」からいつでも復元可能）。</li>
+                <li><strong>お店を記録する：</strong>上部の「＋ お店を記録」（スマホは中央下の「＋」）から写真・店名・評価・メニュー・感想を登録します。写真はブラウザ内で自動圧縮され、サムネイルをタップすると表紙に設定できます。</li>
+                <li><strong>SNS共有・Instagramカード：</strong>お店カードやマップ上のピンから「詳細 / SNS共有」を開くと、ハッシュタグ付きの投稿文や Googleマップリンクをワンタップでコピー／X・LINE投稿でき、3種類のデザインで Instagram 用の画像カード（PNG）も作成できます。</li>
+                <li><strong>Mac / PC ショートカット：</strong><code>/</code> または <code>Cmd/Ctrl + K</code> で検索欄にフォーカス、写真拡大中は <code>←</code> / <code>→</code> で写真送り、<code>Esc</code> でモーダルを閉じられます。</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="panel-card guide-card" id="guide-search">
+            <div class="panel-head-row">
+              <h2 class="panel-title">2. お店検索 ＆ Googleマップ位置連携</h2>
+              <span class="status-pill is-ok">APIなしでも動作</span>
+            </div>
+            <div class="guide-body">
+              <ul class="guide-step-list">
+                <li><strong>食べ歩きマップからお店を探す：</strong>「食べ歩きマップ」上部の検索欄に「渋谷 ラーメン」「京都 抹茶」等を入れて検索するか、「📍 周辺を探す」を押すとマップ上に青い番号ピンが表示されます。気に入ったお店の「＋ 記録する」を押すと、店名・住所・座標・Googleマップリンクが自動入力されます。</li>
+                <li><strong>記録モーダル内でのスポット検索：</strong>記録作成画面の「店舗検索」欄に店名を入れて候補を選択すると、位置情報を自動で埋め込めます。</li>
+                <li><strong>GoogleマップアプリのURL貼り付け：</strong>Googleマップアプリで店舗を開き「共有 → リンクをコピー」して URL 欄に貼ると、座標と店名を自動解析します。</li>
+                <li><strong>APIキーの有無による違い：</strong>未設定でも OpenStreetMap 検索＋Googleマップ公式遷移リンク・徒歩ルートはすべて使えます。Google Maps API キーを設定すると Google 評価（★件数）・営業状況・Place ID 付きの公式検索と詳細モーダル内の公式地図埋め込みが有効になります。</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="panel-card guide-card" id="guide-pwa">
+            <div class="panel-head-row">
+              <h2 class="panel-title">3. Mac・Windows PC・スマホでのアプリ化（PWA）</h2>
+              <span class="status-pill">全OS対応</span>
+            </div>
+            <div class="guide-body">
+              <p class="panel-desc">HTTPS で公開された URL を各端末で開き、ホーム画面や Dock に追加すると通常のアプリのように全画面・オフラインで起動できます。</p>
+              <ul class="guide-step-list">
+                <li><strong>iPhone / iPad（Safari）：</strong>画面下の「共有（□↑）」→「ホーム画面に追加」</li>
+                <li><strong>Android（Chrome）：</strong>右上メニュー「⋮」→「アプリをインストール」（または「＋ アプリ追加」ボタン）</li>
+                <li><strong>Mac（Safari）：</strong>上部メニュー「ファイル」→「Dockに追加」</li>
+                <li><strong>Mac / Windows PC（Chrome・Edge）：</strong>アドレスバー右端のインストールアイコン、またはヘッダーの「＋ アプリ追加」をクリック</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="panel-card guide-card" id="guide-sync">
+            <div class="panel-head-row">
+              <h2 class="panel-title">4. Mac・PC・スマホ間のデータ同期（2通りの方法）</h2>
+              <span class="status-pill is-accent">マルチデバイス</span>
+            </div>
+            <div class="guide-body">
+              <h3>方法A：設定不要の「JSON共有・スマート統合」（手軽）</h3>
+              <ol class="guide-step-list">
+                <li>「データ・設定」→「他の端末へデータを送る」を押すと、AirDrop・LINE・Googleドライブ等で写真込みの JSON ファイルを送れます。</li>
+                <li>受け取った端末の「データ・設定」→「JSONファイルから復元（スマート統合）」で読み込むと、既存の記録を壊さず新しい記録だけ統合されます。</li>
+              </ol>
+
+              <h3>方法B：Googleドライブ 自動クラウド同期（本格運用向け）</h3>
+              <ol class="guide-step-list">
+                <li><a href="https://console.cloud.google.com/" target="_blank" rel="noopener noreferrer">Google Cloud Console</a> でプロジェクトを作成し、「<strong>Google Drive API</strong>」を有効化します。</li>
+                <li>「Google Auth Platform（OAuth同意画面）」を「外部」で作成し、テストユーザーに自分の Gmail を追加します（スコープ：<code>https://www.googleapis.com/auth/drive.appdata</code>）。</li>
+                <li>「認証情報 → OAuth クライアント ID → ウェブアプリケーション」を選び、「承認済みの JavaScript 生成元」にこのアプリの公開 URL（例：<code>https://yourname.github.io</code>）を登録します。</li>
+                <li>発行されたクライアント ID を「データ・設定」に貼り付け、「Googleドライブと今すぐ同期」を押します。「他の端末へ同期設定リンクを共有」を使えば、スマホへも同じ ID をワンタップで送れます。</li>
+              </ol>
+            </div>
+          </article>
+
+          <article class="panel-card guide-card" id="guide-maps-api">
+            <div class="panel-head-row">
+              <h2 class="panel-title">5. Google Maps API キー取得手順 ＆ 一般公開時の注意点</h2>
+              <span class="status-pill">重要</span>
+            </div>
+            <div class="guide-body">
+              <h3>APIキーの取得ステップ</h3>
+              <ol class="guide-step-list">
+                <li><a href="https://console.cloud.google.com/" target="_blank" rel="noopener noreferrer">Google Cloud Console</a> でプロジェクトを選び、「お支払い」から請求先を有効化します（個人利用規模は月間無料枠内に収まることがほとんどです）。</li>
+                <li>「APIとサービス → ライブラリ」で <strong>Maps JavaScript API</strong>・<strong>Places API</strong>（または Places API New）・<strong>Maps Embed API</strong> の3つを有効化します。</li>
+                <li>「認証情報 → API キーを作成」でキーを発行し、必ず <strong>「ウェブサイト（HTTPリファラー）」制限</strong> と <strong>「APIの制限（上記3つのみ）」</strong> を設定して保存します。</li>
+                <li>「データ・設定 → Google Maps API キー」に貼り付けて保存します。</li>
+              </ol>
+
+              <div class="guide-callout">
+                <strong>💡 一般公開しても API 連携は安全？</strong>
+                <p>もぐログは API キーをプログラム内に直書きせず、<strong>入力した人のブラウザ内（localStorage）にだけ保存する方式</strong>です。そのため一般公開URLに配置しても、あなたのキーが他人に見られたり使われたりすることはありません。不特定多数向けに完全無料で公開したい場合は、API キー未入力のまま運用するのが最も安全です。</p>
+              </div>
+            </div>
+          </article>
+
+          <article class="panel-card guide-card" id="guide-faq">
+            <div class="panel-head-row">
+              <h2 class="panel-title">6. よくある質問・トラブルシューティング</h2>
+              <span class="status-pill">FAQ</span>
+            </div>
+            <div class="guide-body">
+              <ul class="guide-step-list">
+                <li><strong>現在地が取得できない / PWA追加できない：</strong>ブラウザのセキュリティ仕様により、<code>https://</code>（または <code>localhost</code>）で開いている必要があります。</li>
+                <li><strong>Google検索ではなく OpenStreetMap 検索になる：</strong>Google Maps API キーが未設定か、Google Cloud 側で <code>Places API</code> / 請求先が未有効化の場合に自動で安全側へフォールバックします。</li>
+                <li><strong>オフライン時は地図が見られる？：</strong>はい。タイル地図が読み込めない環境では自動的に内蔵ベクターピン地図へ切り替わり、登録済みピンや写真を確認できます（Mac/PCではホイールズーム対応）。</li>
+                <li><strong>機種変更やブラウザのキャッシュ削除前に：</strong>Googleドライブ同期を有効にするか、「JSONバックアップを書き出す」でバックアップ保存をおすすめします。</li>
+              </ul>
+            </div>
+          </article>
+        </div>
+      </section>
+    </main>
+
+    <!-- Mobile Bottom Navigation -->
+    <nav class="mobile-bottom-nav" aria-label="モバイルナビゲーション">
+      <button type="button" class="mb-item is-active" data-view="timeline">
+        <span class="mb-icon">◫</span>
+        <span class="mb-label">一覧</span>
+      </button>
+      <button type="button" class="mb-item" data-view="map">
+        <span class="mb-icon">⌖</span>
+        <span class="mb-label">マップ</span>
+      </button>
+      <button type="button" class="mb-item mb-add" id="btn-open-add-mobile" aria-label="お店を記録">
+        <span class="mb-add-circle">＋</span>
+        <span class="mb-label">記録</span>
+      </button>
+      <button type="button" class="mb-item" data-view="settings">
+        <span class="mb-icon">⚙</span>
+        <span class="mb-label">設定</span>
+      </button>
+      <button type="button" class="mb-item" data-view="guide">
+        <span class="mb-icon">？</span>
+        <span class="mb-label">使い方</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- MODAL: ADD / EDIT VISIT -->
+  <div id="modal-editor" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="editor-title">
+    <div class="modal-sheet modal-lg">
+      <div class="modal-header">
+        <h2 id="editor-title">お店を記録する</h2>
+        <button type="button" class="icon-btn modal-close" data-close="modal-editor" aria-label="閉じる">✕</button>
+      </div>
+
+      <form id="visit-form" class="modal-body form-layout">
+        <input type="hidden" id="edit-id" />
+
+        <!-- Photo uploader -->
+        <div class="form-section">
+          <label class="section-label">料理・外観の写真</label>
+          <div id="photo-dropzone" class="photo-dropzone">
+            <input type="file" id="photo-input" accept="image/*" multiple hidden />
+            <div class="dropzone-prompt">
+              <span class="dz-icon">📷</span>
+              <div>
+                <strong>タップして写真を選択 / カメラ起動</strong>
+                <p>複数枚追加できます（自動圧縮して保存）</p>
+              </div>
+            </div>
+          </div>
+          <div id="photo-preview-list" class="photo-preview-list"></div>
+        </div>
+
+        <!-- Basic info -->
+        <div class="form-grid">
+          <label class="field field-full">
+            <span>店名 <strong class="req">*</strong></span>
+            <input type="text" id="field-name" required placeholder="例：麺処 琥珀" />
+          </label>
+
+          <label class="field">
+            <span>ジャンル</span>
+            <select id="field-category"></select>
+          </label>
+
+          <label class="field">
+            <span>訪問日</span>
+            <input type="date" id="field-date" required />
+          </label>
+
+          <label class="field">
+            <span>エリア</span>
+            <input type="text" id="field-area" placeholder="例：東京・渋谷" />
+          </label>
+
+          <label class="field">
+            <span>使った金額（円・任意）</span>
+            <input type="number" id="field-price" min="0" step="50" placeholder="例：1200" />
+          </label>
+        </div>
+
+        <!-- Star rating -->
+        <div class="form-section">
+          <span class="section-label">おすすめ度</span>
+          <div class="star-picker" id="star-picker" role="radiogroup" aria-label="評価を選択">
+            <button type="button" class="star-btn" data-value="1" aria-label="星1">★</button>
+            <button type="button" class="star-btn" data-value="2" aria-label="星2">★</button>
+            <button type="button" class="star-btn" data-value="3" aria-label="星3">★</button>
+            <button type="button" class="star-btn" data-value="4" aria-label="星4">★</button>
+            <button type="button" class="star-btn" data-value="5" aria-label="星5">★</button>
+            <span id="star-label" class="star-score-text">5 / 5</span>
+          </div>
+        </div>
+
+        <!-- Google Maps Integration Section -->
+        <div class="form-section gmaps-box">
+          <div class="gmaps-box-head">
+            <span class="section-label">Googleマップ位置連携 ＆ 店舗検索</span>
+            <div class="gmaps-quick-btns">
+              <button type="button" class="btn btn-secondary btn-xs" id="btn-gps-now">◎ 現在地を取得</button>
+              <button type="button" class="btn btn-secondary btn-xs" id="btn-search-gmaps">↗ Googleマップで店を探す</button>
+            </div>
+          </div>
+
+          <input type="hidden" id="field-place-id" />
+
+          <div class="url-parse-row">
+            <input
+              type="text"
+              id="field-editor-place-search"
+              placeholder="店名・駅名で検索して位置を自動入力（例：麺処 琥珀 渋谷）"
+              aria-label="店舗を検索して自動入力"
+            />
+            <button type="button" class="btn btn-primary btn-sm" id="btn-editor-place-search">店舗検索</button>
+          </div>
+          <div id="editor-place-results" class="editor-place-results" hidden></div>
+
+          <div class="url-parse-row">
+            <input
+              type="text"
+              id="field-gmaps-url"
+              placeholder="または Googleマップ共有URL / 緯度,経度 を貼り付け"
+              aria-label="GoogleマップのURL"
+            />
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-parse-gmaps">URL読込</button>
+          </div>
+          <p class="field-hint">「店舗検索」で候補をタップするか、Googleマップアプリの「共有 → リンクをコピー」URLを貼ると座標を自動取得します。</p>
+
+          <div class="form-grid compact-grid">
+            <label class="field field-full">
+              <span>住所・目印</span>
+              <input type="text" id="field-address" placeholder="例：東京都渋谷区円山町14-2" />
+            </label>
+            <label class="field">
+              <span>緯度 (lat)</span>
+              <input type="number" id="field-lat" step="0.000001" placeholder="35.658034" />
+            </label>
+            <label class="field">
+              <span>経度 (lng)</span>
+              <input type="number" id="field-lng" step="0.000001" placeholder="139.701636" />
+            </label>
+          </div>
+        </div>
+
+        <!-- Menu & Memo & Tags -->
+        <div class="form-grid">
+          <label class="field field-full">
+            <span>食べたメニュー</span>
+            <input type="text" id="field-menu" placeholder="例：特製醤油らぁ麺、炙りチャーシュー丼" />
+          </label>
+
+          <label class="field field-full">
+            <span>感想・メモ</span>
+            <textarea id="field-memo" rows="3" placeholder="味の感想、混雑具合、次に頼みたいメニューなど..."></textarea>
+          </label>
+
+          <div class="field field-full">
+            <span>タグ（カンマ区切り または タップで追加）</span>
+            <input type="text" id="field-tags" placeholder="例：リピ確, 行列なし, テイクアウト" />
+            <div class="tag-suggestions" id="tag-suggestions">
+              <button type="button" class="tag-chip" data-tag="リピ確">#リピ確</button>
+              <button type="button" class="tag-chip" data-tag="テイクアウト">#テイクアウト</button>
+              <button type="button" class="tag-chip" data-tag="行列なし">#行列なし</button>
+              <button type="button" class="tag-chip" data-tag="隠れ家">#隠れ家</button>
+              <button type="button" class="tag-chip" data-tag="写真映え">#写真映え</button>
+              <button type="button" class="tag-chip" data-tag="一人飯">#一人飯</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-close="modal-editor">キャンセル</button>
+          <button type="submit" class="btn btn-primary" id="btn-save-visit">保存する</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: SHOP DETAIL & SNS SHARE -->
+  <div id="modal-detail" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="detail-title">
+    <div class="modal-sheet modal-lg">
+      <div class="modal-header">
+        <h2 id="detail-title">店舗詳細</h2>
+        <div class="modal-header-actions">
+          <button type="button" class="btn btn-secondary btn-xs" id="btn-detail-edit">編集</button>
+          <button type="button" class="btn btn-danger-outline btn-xs" id="btn-detail-delete">削除</button>
+          <button type="button" class="icon-btn modal-close" data-close="modal-detail" aria-label="閉じる">✕</button>
+        </div>
+      </div>
+
+      <div id="detail-body" class="modal-body detail-body"></div>
+    </div>
+  </div>
+
+  <!-- MODAL: INSTAGRAM SHARE CARD STUDIO -->
+  <div id="modal-ig-studio" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="ig-studio-title">
+    <div class="modal-sheet modal-lg">
+      <div class="modal-header">
+        <h2 id="ig-studio-title">Instagram用シェア画像カード作成</h2>
+        <button type="button" class="icon-btn modal-close" data-close="modal-ig-studio" aria-label="閉じる">✕</button>
+      </div>
+
+      <div class="modal-body ig-studio-body">
+        <div class="ig-controls">
+          <div class="control-group">
+            <span class="control-label">デザイン</span>
+            <div class="segmented" id="ig-template-seg">
+              <button type="button" class="seg-btn is-active" data-template="editorial">雑誌風</button>
+              <button type="button" class="seg-btn" data-template="polaroid">ポラロイド</button>
+              <button type="button" class="seg-btn" data-template="night">夜カフェ</button>
+            </div>
+          </div>
+
+          <div class="control-group">
+            <span class="control-label">サイズ</span>
+            <div class="segmented" id="ig-aspect-seg">
+              <button type="button" class="seg-btn is-active" data-aspect="portrait">4:5 縦長</button>
+              <button type="button" class="seg-btn" data-aspect="square">1:1 正方形</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="ig-canvas-wrap">
+          <canvas id="ig-preview-canvas"></canvas>
+        </div>
+
+        <div class="ig-actions">
+          <button type="button" class="btn btn-primary" id="btn-ig-download">PNG画像をダウンロード</button>
+          <button type="button" class="btn btn-secondary" id="btn-ig-native-share">スマホ共有シートで送る</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: PHOTO LIGHTBOX -->
+  <div id="modal-lightbox" class="lightbox-backdrop" hidden role="dialog" aria-modal="true" aria-label="写真拡大表示">
+    <button type="button" class="lightbox-close" id="btn-lightbox-close" aria-label="拡大表示を閉じる">✕</button>
+    <button type="button" class="lightbox-nav lightbox-prev" id="btn-lightbox-prev" aria-label="前の写真" hidden>‹</button>
+    <img id="lightbox-img" src="" alt="拡大写真" />
+    <button type="button" class="lightbox-nav lightbox-next" id="btn-lightbox-next" aria-label="次の写真" hidden>›</button>
+    <div id="lightbox-counter" class="lightbox-counter" hidden>1 / 1</div>
+  </div>
+
+  <!-- TOAST -->
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

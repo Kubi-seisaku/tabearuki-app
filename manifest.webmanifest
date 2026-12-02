@@ -1,0 +1,56 @@
+{
+  "id": "./",
+  "name": "もぐログ - 食べ歩き記録＆マップ",
+  "short_name": "もぐログ",
+  "description": "食べ歩きしたお店の写真・場所・感想をマップと一緒に記録し、Mac・PC・スマホ間で同期＆SNS共有できる食べ歩きジャーナルPWA。",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#FAF7F2",
+  "theme_color": "#C84B31",
+  "lang": "ja",
+  "orientation": "any",
+  "categories": ["food", "lifestyle", "navigation"],
+  "icons": [
+    {
+      "src": "./assets/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./assets/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "./assets/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./assets/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "お店を記録",
+      "short_name": "記録する",
+      "description": "新しい食べ歩き記録を追加します",
+      "url": "./index.html?action=add",
+      "icons": [{ "src": "./assets/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "食べ歩きマップ",
+      "short_name": "マップ",
+      "description": "記録したお店のマップを開きます",
+      "url": "./index.html?view=map",
+      "icons": [{ "src": "./assets/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ]
+}
