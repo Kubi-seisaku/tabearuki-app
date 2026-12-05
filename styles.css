@@ -2010,6 +2010,58 @@ button, input, select, textarea {
   color: var(--muted);
 }
 
+.editor-place-empty {
+  padding: 10px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.editor-place-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.gmaps-parse-status {
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  font-size: 0.78rem;
+  line-height: 1.45;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.gmaps-parse-status[hidden] {
+  display: none;
+}
+
+.gmaps-parse-status.is-ok {
+  border-color: color-mix(in srgb, #16a34a 45%, transparent);
+  background: color-mix(in srgb, #16a34a 10%, var(--surface));
+}
+
+.gmaps-parse-status.is-warn {
+  border-color: color-mix(in srgb, #d97706 45%, transparent);
+  background: color-mix(in srgb, #d97706 10%, var(--surface));
+}
+
+.gmaps-parse-status.is-error {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: var(--accent-soft);
+}
+
+.gmaps-parse-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 /* Sample Data Notice & Badges */
 .sample-banner {
   display: flex;

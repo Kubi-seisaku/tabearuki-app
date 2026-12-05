@@ -21,9 +21,13 @@ import {
 import {
   MapController,
   parseGoogleMapsInput,
+  resolveGoogleMapsLink,
+  reverseGeocodeCoords,
+  guessCategoryFromPlace,
   buildGoogleMapsUrl,
   buildGoogleMapsDirectionsUrl,
   buildGoogleMapsSearchHelperUrl,
+  buildGoogleMapsPlaceUrl,
   buildGoogleMapsEmbedUrl,
   searchPlaces,
   getCurrentPositionPromise,
@@ -61,7 +65,8 @@ const state = {
     selectedId: null,
     tab: 'visits',
     engine: '',
-    loading: false
+    loading: false,
+    lastQuery: ''
   },
   editorPhotos: [],
   editorRating: 5,
@@ -464,7 +469,22 @@ function bindEvents() {
     window.open(url, '_blank', 'noopener,noreferrer');
   });
 
-  document.getElementById('btn-editor-place-search').addEventListener('click', runEditorPlaceSearch);
+  document.getElementById('btn-name-place-search')?.addEventListener('click', () => {
+    const nameVal = document.getElementById('field-name').value.trim();
+    const areaVal = document.getElementById('field-area').value.trim();
+    const query = [nameVal, areaVal].filter(Boolean).join(' ');
+    if (!query) {
+      showToast('先に「店名」を入力してください');
+      document.getElementById('field-name').focus();
+      return;
+    }
+    const searchInput = document.getElementById('field-editor-place-search');
+    if (searchInput) searchInput.value = query;
+    document.getElementById('editor-gmaps-box')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    runEditorPlaceSearch({ overrideQuery: query });
+  });
+
+  document.getElementById('btn-editor-place-search').addEventListener('click', () => runEditorPlaceSearch());
   document.getElementById('field-editor-place-search').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
@@ -472,9 +492,22 @@ function bindEvents() {
     }
   });
 
-  document.getElementById('btn-parse-gmaps').addEventListener('click', applyParsedGoogleMapsUrl);
+  document.getElementById('btn-parse-gmaps').addEventListener('click', () => applyParsedGoogleMapsUrl());
   document.getElementById('field-gmaps-url').addEventListener('paste', () => {
-    setTimeout(applyParsedGoogleMapsUrl, 60);
+    setTimeout(() => applyParsedGoogleMapsUrl(), 60);
+  });
+  document.getElementById('field-gmaps-url').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      applyParsedGoogleMapsUrl();
+    }
+  });
+  document.getElementById('field-gmaps-url').addEventListener('change', () => {
+    const lat = document.getElementById('field-lat').value.trim();
+    const lng = document.getElementById('field-lng').value.trim();
+    if (!lat || !lng) {
+      applyParsedGoogleMapsUrl({ silentEmpty: true });
+    }
   });
 
   document.getElementById('visit-form').addEventListener('submit', handleSaveVisit);
@@ -947,7 +980,30 @@ function renderMapView() {
       results.length > 0 ? `${results.length}件のお店が見つかりました` : '上の検索欄からお店や周辺スポットを検索できます';
 
     if (results.length === 0) {
-      listEl.innerHTML = `<div style="padding:18px;text-align:center;color:var(--muted);font-size:0.82rem;">例：「渋谷 ラーメン」「表参道 カフェ」と入力するか、「📍 周辺を探す」を押してください。</div>`;
+      const lastQ = state.mapSearch.lastQuery || '';
+      if (lastQ) {
+        listEl.innerHTML = `
+          <div style="padding:16px;text-align:center;color:var(--muted);font-size:0.82rem;display:flex;flex-direction:column;gap:10px;align-items:center;">
+            <div>「<strong>${escapeHtml(lastQ)}</strong>」の候補が地図データから見つかりませんでした。</div>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;justify-content:center;">
+              <button type="button" class="btn btn-primary btn-xs" id="btn-map-record-raw">＋ この店名で記録を作成</button>
+              <a class="btn btn-secondary btn-xs" href="${escapeHtml(buildGoogleMapsSearchHelperUrl(lastQ, state.userLocation))}" target="_blank" rel="noopener noreferrer">↗ Googleマップで探す</a>
+            </div>
+          </div>
+        `;
+        document.getElementById('btn-map-record-raw')?.addEventListener('click', () => {
+          const parsed = parseGoogleMapsInput(lastQ);
+          openEditorModal({
+            name: parsed.placeName || parsed.query || (parsed.url ? '' : lastQ),
+            googleMapsUrl: parsed.url || '',
+            lat: parsed.lat,
+            lng: parsed.lng,
+            placeId: parsed.placeId || ''
+          });
+        });
+      } else {
+        listEl.innerHTML = `<div style="padding:18px;text-align:center;color:var(--muted);font-size:0.82rem;">例：「一蘭 渋谷」「表参道 カフェ」またはGoogleマップURLを入力するか、「📍 周辺を探す」を押してください。</div>`;
+      }
     } else {
       listEl.innerHTML = results
         .map((place, idx) => {
@@ -1058,12 +1114,61 @@ async function runMapPlaceSearch({ query = '', location = null, mode = 'text' } 
   ensureMapInitialized();
   state.mapSearch.loading = true;
   state.mapSearch.tab = 'search';
+  state.mapSearch.lastQuery = String(query || '').trim();
   renderMapView();
 
   try {
     const loc = location || state.userLocation || mapController?.getCenter() || null;
+    let effectiveQuery = String(query || '').trim();
+
+    if (effectiveQuery) {
+      const resolved = await resolveGoogleMapsLink(effectiveQuery);
+      if (isValidLatLng(resolved.lat, resolved.lng)) {
+        const rev = await reverseGeocodeCoords(resolved.lat, resolved.lng);
+        const name = resolved.placeName || resolved.query || 'Googleマップの場所';
+        const place = {
+          id: `url-${resolved.lat}-${resolved.lng}`,
+          source: 'url',
+          placeId: resolved.placeId || '',
+          name,
+          address: rev.address || '',
+          area: rev.area || '',
+          lat: resolved.lat,
+          lng: resolved.lng,
+          rating: null,
+          userRatingsTotal: null,
+          openNow: null,
+          types: [],
+          categoryGuess: guessCategoryFromPlace(name, []),
+          googleMapsUrl: resolved.resolvedUrl || buildGoogleMapsPlaceUrl({ name, lat: resolved.lat, lng: resolved.lng, placeId: resolved.placeId || '' })
+        };
+        state.mapSearch.results = [place];
+        state.mapSearch.engine = 'url';
+        state.mapSearch.selectedId = place.id;
+        state.mapSearch.loading = false;
+        renderMapView();
+        mapController.setSearchResults([place], place.id, { fit: true });
+        renderMapSearchFloatingCard(place);
+        showToast(`「${place.name}」をGoogleマップURLからマップに反映しました`);
+        return;
+      }
+
+      if (resolved.isShortUrl && resolved.resolveFailedShortUrl && !resolved.placeName && !resolved.query) {
+        state.mapSearch.results = [];
+        state.mapSearch.selectedId = null;
+        state.mapSearch.loading = false;
+        renderMapView();
+        showToast('短縮URL（maps.app.goo.gl）はブラウザから直接展開できないため、店名検索または開いた先の長いURLをお試しください');
+        return;
+      }
+
+      if (resolved.url && (resolved.placeName || resolved.query)) {
+        effectiveQuery = resolved.placeName || resolved.query;
+      }
+    }
+
     const res = await searchPlaces({
-      query,
+      query: effectiveQuery,
       location: loc,
       apiKey: state.settings.googleMapsApiKey,
       mode
@@ -1084,7 +1189,7 @@ async function runMapPlaceSearch({ query = '', location = null, mode = 'text' } 
       showToast(msg);
     } else {
       document.getElementById('map-selected-card').hidden = true;
-      showToast('該当するお店が見つかりませんでした。「↗ Googleマップで開く」もご利用いただけます');
+      showToast('該当するお店が見つかりませんでした。「＋ この店名で記録を作成」もご利用いただけます');
     }
   } catch (err) {
     state.mapSearch.loading = false;
@@ -1181,6 +1286,66 @@ function renderSettingsStats() {
 }
 
 // ---------- Editor Modal ----------
+function setGmapsParseStatus({ kind = 'ok', message = '', actions = [] } = {}) {
+  const box = document.getElementById('gmaps-parse-status');
+  if (!box) return;
+  if (!message) {
+    box.hidden = true;
+    box.className = 'gmaps-parse-status';
+    box.innerHTML = '';
+    return;
+  }
+  box.hidden = false;
+  box.className = `gmaps-parse-status is-${kind}`;
+  box.innerHTML = `<div>${escapeHtml(message)}</div>`;
+  if (actions.length > 0) {
+    const row = document.createElement('div');
+    row.className = 'gmaps-parse-actions';
+    actions.forEach((act) => {
+      if (act.href) {
+        const a = document.createElement('a');
+        a.className = 'btn btn-secondary btn-xs';
+        a.href = act.href;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.textContent = act.label;
+        row.appendChild(a);
+      } else if (typeof act.onClick === 'function') {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-secondary btn-xs';
+        btn.textContent = act.label;
+        btn.addEventListener('click', act.onClick);
+        row.appendChild(btn);
+      }
+    });
+    box.appendChild(row);
+  }
+}
+
+function applyPickedPlaceToEditor(picked) {
+  if (!picked) return;
+  document.getElementById('field-name').value = picked.name;
+  if (picked.area) document.getElementById('field-area').value = picked.area;
+  if (picked.address) document.getElementById('field-address').value = picked.address;
+  if (isValidLatLng(picked.lat, picked.lng)) {
+    document.getElementById('field-lat').value = picked.lat;
+    document.getElementById('field-lng').value = picked.lng;
+  }
+  document.getElementById('field-gmaps-url').value = picked.googleMapsUrl || '';
+  document.getElementById('field-place-id').value = picked.placeId || '';
+  if (CATEGORIES.includes(picked.categoryGuess)) {
+    document.getElementById('field-category').value = picked.categoryGuess;
+  }
+  const resultsEl = document.getElementById('editor-place-results');
+  if (resultsEl) resultsEl.hidden = true;
+  setGmapsParseStatus({
+    kind: 'ok',
+    message: `「${picked.name}」の位置情報・住所を反映しました。`
+  });
+  showToast(`「${picked.name}」の位置情報を入力しました`);
+}
+
 function openEditorModal(visit = null) {
   const isEdit = Boolean(visit?.id);
   document.getElementById('editor-title').textContent = isEdit ? '記録を編集する' : '新しいお店を記録する';
@@ -1195,6 +1360,7 @@ function openEditorModal(visit = null) {
   const resultsEl = document.getElementById('editor-place-results');
   resultsEl.hidden = true;
   resultsEl.innerHTML = '';
+  setGmapsParseStatus({ message: '' });
   document.getElementById('field-gmaps-url').value = visit?.googleMapsUrl || '';
   document.getElementById('field-address').value = visit?.address || '';
   document.getElementById('field-lat').value = isValidLatLng(visit?.lat, visit?.lng) ? visit.lat : '';
@@ -1209,11 +1375,12 @@ function openEditorModal(visit = null) {
   openModal('modal-editor');
 }
 
-async function runEditorPlaceSearch() {
+async function runEditorPlaceSearch({ overrideQuery = '', autoPickSingle = false } = {}) {
   const input = document.getElementById('field-editor-place-search');
   const nameFallback = document.getElementById('field-name').value.trim();
   const areaFallback = document.getElementById('field-area').value.trim();
-  const query = input.value.trim() || [nameFallback, areaFallback].filter(Boolean).join(' ');
+  const rawInput = String(overrideQuery || input.value || '').trim();
+  const query = rawInput || [nameFallback, areaFallback].filter(Boolean).join(' ');
   const resultsEl = document.getElementById('editor-place-results');
 
   if (!query) {
@@ -1222,8 +1389,18 @@ async function runEditorPlaceSearch() {
     return;
   }
 
+  // If the user pasted a Google Maps URL or coordinates into the place search field, handle it directly
+  if (!overrideQuery) {
+    const maybeUrl = parseGoogleMapsInput(query);
+    if (maybeUrl.url || isValidLatLng(maybeUrl.lat, maybeUrl.lng)) {
+      document.getElementById('field-gmaps-url').value = query;
+      await applyParsedGoogleMapsUrl();
+      return;
+    }
+  }
+
   resultsEl.hidden = false;
-  resultsEl.innerHTML = `<div style="padding:8px;font-size:0.8rem;color:var(--muted);">🔍 お店を検索中...</div>`;
+  resultsEl.innerHTML = `<div style="padding:8px;font-size:0.8rem;color:var(--muted);">🔍 「${escapeHtml(query)}」を検索中...</div>`;
 
   try {
     const res = await searchPlaces({
@@ -1233,12 +1410,34 @@ async function runEditorPlaceSearch() {
       mode: 'text'
     });
     if (!res.results.length) {
-      resultsEl.innerHTML = `<div style="padding:8px;font-size:0.8rem;color:var(--muted);">候補が見つかりませんでした。「↗ Googleマップで店を探す」もご利用いただけます。</div>`;
+      resultsEl.innerHTML = `
+        <div class="editor-place-empty">
+          <div>「<strong>${escapeHtml(query)}</strong>」の候補が地図データから見つかりませんでした。</div>
+          <div class="editor-place-empty-actions">
+            <button type="button" class="btn btn-secondary btn-xs" id="btn-empty-fill-name">✏️ 店名に「${escapeHtml(query)}」を入力</button>
+            <a class="btn btn-secondary btn-xs" href="${escapeHtml(buildGoogleMapsSearchHelperUrl(query, state.userLocation))}" target="_blank" rel="noopener noreferrer">↗ Googleマップで探す</a>
+          </div>
+        </div>
+      `;
+      document.getElementById('btn-empty-fill-name')?.addEventListener('click', () => {
+        document.getElementById('field-name').value = query;
+        const guessedCat = guessCategoryFromPlace(query);
+        if (CATEGORIES.includes(guessedCat)) {
+          document.getElementById('field-category').value = guessedCat;
+        }
+        resultsEl.hidden = true;
+        showToast(`店名に「${query}」を入力しました`);
+      });
+      return;
+    }
+
+    if (autoPickSingle && res.results.length === 1) {
+      applyPickedPlaceToEditor(res.results[0]);
       return;
     }
 
     resultsEl.innerHTML = res.results
-      .slice(0, 6)
+      .slice(0, 8)
       .map(
         (p, i) => `
       <button type="button" class="editor-place-item" data-idx="${i}">
@@ -1255,21 +1454,7 @@ async function runEditorPlaceSearch() {
     resultsEl.querySelectorAll('.editor-place-item').forEach((btn) => {
       btn.addEventListener('click', () => {
         const picked = res.results[Number(btn.dataset.idx)];
-        if (!picked) return;
-        document.getElementById('field-name').value = picked.name;
-        if (picked.area) document.getElementById('field-area').value = picked.area;
-        if (picked.address) document.getElementById('field-address').value = picked.address;
-        if (isValidLatLng(picked.lat, picked.lng)) {
-          document.getElementById('field-lat').value = picked.lat;
-          document.getElementById('field-lng').value = picked.lng;
-        }
-        document.getElementById('field-gmaps-url').value = picked.googleMapsUrl || '';
-        document.getElementById('field-place-id').value = picked.placeId || '';
-        if (CATEGORIES.includes(picked.categoryGuess)) {
-          document.getElementById('field-category').value = picked.categoryGuess;
-        }
-        resultsEl.hidden = true;
-        showToast(`「${picked.name}」の位置情報を入力しました`);
+        applyPickedPlaceToEditor(picked);
       });
     });
   } catch (err) {
@@ -1334,37 +1519,153 @@ function renderEditorPhotoThumbs() {
   });
 }
 
-function applyParsedGoogleMapsUrl() {
-  const raw = document.getElementById('field-gmaps-url').value.trim();
-  if (!raw) return;
-  const parsed = parseGoogleMapsInput(raw);
-  let updated = false;
+async function applyParsedGoogleMapsUrl({ silentEmpty = false } = {}) {
+  const urlInput = document.getElementById('field-gmaps-url');
+  const raw = urlInput.value.trim();
+  if (!raw) {
+    if (!silentEmpty) setGmapsParseStatus({ message: '' });
+    return;
+  }
+
+  setGmapsParseStatus({ kind: 'warn', message: '⏳ Googleマップ情報を解析しています...' });
+  const parsed = await resolveGoogleMapsLink(raw);
+
+  if (parsed.resolvedUrl && parsed.resolvedUrl !== raw && !parsed.sharedText) {
+    urlInput.value = parsed.resolvedUrl;
+  } else if (parsed.url && parsed.sharedText && !isValidLatLng(parsed.lat, parsed.lng)) {
+    urlInput.value = parsed.url;
+  }
+
+  const nameInput = document.getElementById('field-name');
+  const areaInput = document.getElementById('field-area');
+  const addrInput = document.getElementById('field-address');
+  const catSelect = document.getElementById('field-category');
+  const placeIdInput = document.getElementById('field-place-id');
+
+  if (parsed.placeId) {
+    placeIdInput.value = parsed.placeId;
+  }
 
   if (isValidLatLng(parsed.lat, parsed.lng)) {
     document.getElementById('field-lat').value = parsed.lat;
     document.getElementById('field-lng').value = parsed.lng;
-    updated = true;
-  }
-  if (parsed.placeName && !document.getElementById('field-name').value.trim()) {
-    document.getElementById('field-name').value = parsed.placeName;
-    updated = true;
+
+    const actions = [];
+    if (parsed.placeName) {
+      if (!nameInput.value.trim()) {
+        nameInput.value = parsed.placeName;
+        const guessedCat = guessCategoryFromPlace(parsed.placeName);
+        if (catSelect.value === CATEGORIES[0] && CATEGORIES.includes(guessedCat)) {
+          catSelect.value = guessedCat;
+        }
+      } else if (nameInput.value.trim() !== parsed.placeName) {
+        actions.push({
+          label: `店名を「${parsed.placeName}」に更新`,
+          onClick: () => {
+            nameInput.value = parsed.placeName;
+            setGmapsParseStatus({
+              kind: 'ok',
+              message: `座標と店名「${parsed.placeName}」を反映しました。`
+            });
+          }
+        });
+      }
+    }
+
+    if (!areaInput.value.trim() || !addrInput.value.trim()) {
+      const rev = await reverseGeocodeCoords(parsed.lat, parsed.lng);
+      if (rev.area && !areaInput.value.trim()) areaInput.value = rev.area;
+      if (rev.address && !addrInput.value.trim()) addrInput.value = rev.address;
+    }
+
+    setGmapsParseStatus({
+      kind: 'ok',
+      message: `Googleマップから座標（${parsed.lat}, ${parsed.lng}）${parsed.placeName ? `・店名「${parsed.placeName}」` : ''}を反映しました。`,
+      actions
+    });
+    showToast('Googleマップ情報から座標・住所を反映しました');
+    return;
   }
 
-  if (updated) {
-    showToast('Googleマップ情報から座標・店名を読み取りました');
-  } else {
-    showToast('座標が見つかりませんでした（リンク形式、または「緯度, 経度」をご確認ください）');
+  // Short link (maps.app.goo.gl / goo.gl/maps) without local redirect proxy
+  if (parsed.isShortUrl && parsed.resolveFailedShortUrl) {
+    const searchTerm = parsed.placeName || parsed.query;
+    if (searchTerm) {
+      if (!nameInput.value.trim()) nameInput.value = searchTerm;
+      document.getElementById('field-editor-place-search').value = searchTerm;
+      setGmapsParseStatus({
+        kind: 'warn',
+        message: `短縮URL内のテキスト「${searchTerm}」から候補を検索しています...`
+      });
+      await runEditorPlaceSearch({ overrideQuery: searchTerm, autoPickSingle: false });
+      return;
+    }
+
+    setGmapsParseStatus({
+      kind: 'warn',
+      message: '「maps.app.goo.gl」等の短縮URLはブラウザ制限により直接座標を取得できません。下のボタンでリンクを開いてアドレスバーの長いURLを貼るか、上の「店舗検索」で店名を入力してください。',
+      actions: [
+        { href: parsed.url, label: '↗ リンクを開いて長いURLをコピー' },
+        {
+          label: '🔍 上の「店舗検索」へ移動',
+          onClick: () => document.getElementById('field-editor-place-search')?.focus()
+        }
+      ]
+    });
+    showToast('短縮URLは直接展開できないため、開いた先のURLまたは店名検索をご利用ください');
+    return;
   }
+
+  // URL with place name or search query (e.g. ?query=一蘭+渋谷, /maps/place/店名/) or plain text typed into URL box
+  const fallbackSearch = parsed.placeName || parsed.query || (!parsed.url ? raw : '');
+  if (fallbackSearch) {
+    if (!nameInput.value.trim()) {
+      nameInput.value = fallbackSearch;
+    }
+    const guessedCat = guessCategoryFromPlace(fallbackSearch);
+    if (catSelect.value === CATEGORIES[0] && CATEGORIES.includes(guessedCat)) {
+      catSelect.value = guessedCat;
+    }
+    document.getElementById('field-editor-place-search').value = fallbackSearch;
+    setGmapsParseStatus({
+      kind: 'warn',
+      message: `URLに座標が含まれていないため、「${fallbackSearch}」で店舗検索を実行しました。下の候補をタップすると座標・住所が反映されます。`
+    });
+    await runEditorPlaceSearch({ overrideQuery: fallbackSearch, autoPickSingle: true });
+    return;
+  }
+
+  setGmapsParseStatus({
+    kind: 'error',
+    message: '座標または店名を読み取れませんでした。GoogleマップのURL、または「35.6580, 139.7016」形式の座標をご確認ください。'
+  });
+  showToast('座標が見つかりませんでした（リンク形式、または「緯度, 経度」をご確認ください）');
 }
 
 async function handleSaveVisit(e) {
   e.preventDefault();
   const id = document.getElementById('edit-id').value.trim();
   const existing = id ? state.visits.find((v) => v.id === id) : null;
+  let gmapsUrl = document.getElementById('field-gmaps-url').value.trim();
+  let placeId = document.getElementById('field-place-id').value.trim();
   const latRaw = document.getElementById('field-lat').value.trim();
   const lngRaw = document.getElementById('field-lng').value.trim();
-  const lat = latRaw !== '' ? Number(latRaw) : null;
-  const lng = lngRaw !== '' ? Number(lngRaw) : null;
+  let lat = latRaw !== '' ? Number(latRaw) : null;
+  let lng = lngRaw !== '' ? Number(lngRaw) : null;
+
+  if (!isValidLatLng(lat, lng) && gmapsUrl) {
+    const parsed = parseGoogleMapsInput(gmapsUrl);
+    if (isValidLatLng(parsed.lat, parsed.lng)) {
+      lat = parsed.lat;
+      lng = parsed.lng;
+    }
+    if (parsed.placeId && !placeId) {
+      placeId = parsed.placeId;
+    }
+    if (parsed.url) {
+      gmapsUrl = parsed.url;
+    }
+  }
 
   const payload = {
     ...(existing || {}),
@@ -1374,8 +1675,8 @@ async function handleSaveVisit(e) {
     visitDate: document.getElementById('field-date').value,
     area: document.getElementById('field-area').value.trim(),
     price: document.getElementById('field-price').value ? Number(document.getElementById('field-price').value) : null,
-    placeId: document.getElementById('field-place-id').value.trim(),
-    googleMapsUrl: document.getElementById('field-gmaps-url').value.trim(),
+    placeId,
+    googleMapsUrl: gmapsUrl,
     address: document.getElementById('field-address').value.trim(),
     lat: isValidLatLng(lat, lng) ? lat : null,
     lng: isValidLatLng(lat, lng) ? lng : null,
@@ -1389,8 +1690,15 @@ async function handleSaveVisit(e) {
   const saved = await saveVisit(payload);
   state.visits = await getAllVisits();
   state.selectedVisitId = saved.id;
+  if (state.activeView === 'map' && state.mapSearch.tab === 'search') {
+    state.mapSearch.tab = 'visits';
+  }
   closeModal('modal-editor');
   renderAll();
+  if (state.activeView === 'map' && isValidLatLng(saved.lat, saved.lng)) {
+    mapController?.focusVisit(saved);
+    renderMapFloatingCard(saved);
+  }
   showToast(`「${saved.name}」を記録しました！`);
   scheduleAutoSync();
 }

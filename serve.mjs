@@ -34,10 +34,63 @@ function getLanUrls(port) {
   return urls;
 }
 
+const ALLOWED_SHORT_HOSTS = new Set(['maps.app.goo.gl', 'goo.gl', 'g.co']);
+
 const server = http.createServer(async (req, res) => {
   try {
     const reqUrl = new URL(req.url || '/', `http://localhost:${PORT}`);
     let relPath = decodeURIComponent(reqUrl.pathname);
+
+    if (relPath === '/api/resolve-maps-url') {
+      const targetRaw = reqUrl.searchParams.get('url') || '';
+      let targetUrl;
+      try {
+        targetUrl = new URL(targetRaw);
+      } catch {
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'Invalid URL' }));
+        return;
+      }
+      if (!['http:', 'https:'].includes(targetUrl.protocol) || !ALLOWED_SHORT_HOSTS.has(targetUrl.hostname.toLowerCase())) {
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'Unsupported short URL host' }));
+        return;
+      }
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      try {
+        const upstream = await fetch(targetUrl.toString(), {
+          redirect: 'follow',
+          signal: controller.signal,
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (compatible; Mogulog/2.0)'
+          }
+        });
+        const resolvedUrl = upstream.url || targetUrl.toString();
+        let title = '';
+        const ct = upstream.headers.get('content-type') || '';
+        if (ct.includes('text/html')) {
+          const html = (await upstream.text()).slice(0, 65536);
+          const ogMatch =
+            html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i) ||
+            html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:title["']/i) ||
+            html.match(/<title>([^<]+)<\/title>/i);
+          if (ogMatch?.[1]) {
+            title = ogMatch[1].replace(/\s*[-·|]\s*Google\s*(?:マップ|Maps).*$/i, '').trim();
+          }
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ resolvedUrl, title }));
+      } catch (err) {
+        res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: err?.message || 'Failed to resolve URL' }));
+      } finally {
+        clearTimeout(timer);
+      }
+      return;
+    }
+
     if (relPath === '/') relPath = '/index.html';
 
     const filePath = path.resolve(ROOT, `.${relPath}`);

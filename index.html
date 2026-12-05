@@ -153,7 +153,7 @@
               <input
                 type="search"
                 id="map-place-query"
-                placeholder="店名・駅名・エリア・グルメで検索（例：渋谷 ラーメン、表参道 抹茶）"
+                placeholder="店名・駅名・エリア・GoogleマップURLで検索（例：一蘭 渋谷、表参道 抹茶）"
                 aria-label="Googleマップ連携でお店を検索"
               />
             </div>
@@ -499,10 +499,13 @@
 
         <!-- Basic info -->
         <div class="form-grid">
-          <label class="field field-full">
-            <span>店名 <strong class="req">*</strong></span>
-            <input type="text" id="field-name" required placeholder="例：麺処 琥珀" />
-          </label>
+          <div class="field field-full">
+            <label for="field-name"><span>店名 <strong class="req">*</strong></span></label>
+            <div class="url-parse-row">
+              <input type="text" id="field-name" required placeholder="例：一蘭 渋谷" />
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-name-place-search" title="入力した店名から位置・住所を検索">🔍 場所検索</button>
+            </div>
+          </div>
 
           <label class="field">
             <span>ジャンル</span>
@@ -539,7 +542,7 @@
         </div>
 
         <!-- Google Maps Integration Section -->
-        <div class="form-section gmaps-box">
+        <div class="form-section gmaps-box" id="editor-gmaps-box">
           <div class="gmaps-box-head">
             <span class="section-label">Googleマップ位置連携 ＆ 店舗検索</span>
             <div class="gmaps-quick-btns">
@@ -554,7 +557,7 @@
             <input
               type="text"
               id="field-editor-place-search"
-              placeholder="店名・駅名で検索して位置を自動入力（例：麺処 琥珀 渋谷）"
+              placeholder="店名・駅名・GoogleマップURLで検索（例：一蘭 渋谷）"
               aria-label="店舗を検索して自動入力"
             />
             <button type="button" class="btn btn-primary btn-sm" id="btn-editor-place-search">店舗検索</button>
@@ -565,12 +568,13 @@
             <input
               type="text"
               id="field-gmaps-url"
-              placeholder="または Googleマップ共有URL / 緯度,経度 を貼り付け"
+              placeholder="GoogleマップURL / 共有テキスト / 緯度,経度 を貼り付け"
               aria-label="GoogleマップのURL"
             />
             <button type="button" class="btn btn-secondary btn-sm" id="btn-parse-gmaps">URL読込</button>
           </div>
-          <p class="field-hint">「店舗検索」で候補をタップするか、Googleマップアプリの「共有 → リンクをコピー」URLを貼ると座標を自動取得します。</p>
+          <div id="gmaps-parse-status" class="gmaps-parse-status" hidden></div>
+          <p class="field-hint">店名検索で候補を選ぶか、GoogleマップのURL（ブラウザURL / 共有テキスト / 座標）を貼ると店名・住所・座標を自動で反映します。</p>
 
           <div class="form-grid compact-grid">
             <label class="field field-full">

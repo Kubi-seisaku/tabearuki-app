@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 
 import {
   parseGoogleMapsInput,
+  normalizeSearchQuery,
+  searchPlaces,
+  reverseGeocodeCoords,
   buildGoogleMapsUrl,
   buildGoogleMapsDirectionsUrl,
   buildGoogleMapsPlaceUrl,
@@ -239,3 +242,101 @@ test('SAMPLE_VISITS are clearly marked as sample entries and isSampleVisit disti
   assert.equal(isSampleVisit({ id: 'sample-legacy-1', name: 'Legacy Sample' }), true);
   assert.equal(isSampleVisit({ id: 'visit-12345', name: 'My Real Shop' }), false);
 });
+
+test('parseGoogleMapsInput parses share-sheet text, short URLs, app-generated URLs, DMS coords, and !1d/!2d', () => {
+  const shareRes = parseGoogleMapsInput('麺処 琥珀 · 東京都渋谷区円山町14-2\nhttps://maps.app.goo.gl/AbCdEf123?g_st=ic');
+  assert.equal(shareRes.isShortUrl, true);
+  assert.equal(shareRes.url, 'https://maps.app.goo.gl/AbCdEf123?g_st=ic');
+  assert.equal(shareRes.placeName, '麺処 琥珀');
+
+  const appGenUrl = buildGoogleMapsPlaceUrl({ name: '麺処 琥珀', lat: 35.6569, lng: 139.6949, placeId: 'ChIJxyz' });
+  const appGenRes = parseGoogleMapsInput(appGenUrl);
+  assert.equal(appGenRes.lat, 35.6569);
+  assert.equal(appGenRes.lng, 139.6949);
+  assert.equal(appGenRes.placeName, '麺処 琥珀');
+  assert.equal(appGenRes.placeId, 'ChIJxyz');
+
+  const dmsRes = parseGoogleMapsInput('35°39\'28.9"N 139°42\'05.9"E');
+  assert.ok(Math.abs(dmsRes.lat - 35.658028) < 0.0001);
+  assert.ok(Math.abs(dmsRes.lng - 139.701639) < 0.0001);
+
+  const bangAltRes = parseGoogleMapsInput('https://www.google.com/maps/search/%E4%B8%80%E8%98%AD/data=!1d139.701!2d35.661');
+  assert.equal(bangAltRes.lat, 35.661);
+  assert.equal(bangAltRes.lng, 139.701);
+  assert.equal(bangAltRes.query, '一蘭');
+
+  const textQueryUrl = parseGoogleMapsInput('https://maps.google.com/?q=%E4%B8%80%E8%98%AD+%E6%B8%8B%E8%B0%B7');
+  assert.equal(textQueryUrl.lat, null);
+  assert.equal(textQueryUrl.query, '一蘭 渋谷');
+});
+
+test('normalizeSearchQuery normalizes full-width spaces and characters', () => {
+  assert.equal(normalizeSearchQuery('　一蘭　渋谷ＡＢＣ１２３　'), '一蘭 渋谷ABC123');
+});
+
+test('searchPlaces falls back to area-bounded relaxed query when strict multi-token query returns empty', async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url) => {
+    const strUrl = String(url);
+    calls.push(strUrl);
+    if (strUrl.includes('nominatim.openstreetmap.org/search')) {
+      const u = new URL(strUrl);
+      const q = u.searchParams.get('q');
+      if (q === 'ラーメン二郎 三田本店') {
+        return { ok: true, json: async () => [] };
+      }
+      if (q === '三田') {
+        return {
+          ok: true,
+          json: async () => [{ osm_type: 'node', osm_id: 1, name: '三田', lat: '35.6481', lon: '139.7476', address: { city: '港区', 'ISO3166-2-lvl4': 'JP-13' } }]
+        };
+      }
+      if (q === 'ラーメン二郎') {
+        return {
+          ok: true,
+          json: async () => [{ osm_type: 'node', osm_id: 2, name: 'ラーメン二郎 三田本店', lat: '35.6481', lon: '139.7417', category: 'amenity', type: 'fast_food', address: { city: '港区', suburb: '三田', 'ISO3166-2-lvl4': 'JP-13' } }]
+        };
+      }
+    }
+    return { ok: true, json: async () => [] };
+  };
+
+  try {
+    const res = await searchPlaces({ query: 'ラーメン二郎　三田本店' });
+    assert.equal(res.engine, 'osm');
+    assert.equal(res.results.length, 1);
+    assert.equal(res.results[0].name, 'ラーメン二郎 三田本店');
+    assert.equal(res.results[0].area, '東京都・港区');
+    assert.ok(calls.some((c) => c.includes('bounded=1')));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('reverseGeocodeCoords extracts Tokyo ward address and area from Nominatim ISO code', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({
+    ok: true,
+    json: async () => ({
+      osm_type: 'node',
+      osm_id: 99,
+      lat: '35.6569',
+      lon: '139.6949',
+      address: {
+        neighbourhood: '円山町',
+        city: '渋谷区',
+        'ISO3166-2-lvl4': 'JP-13'
+      }
+    })
+  });
+
+  try {
+    const rev = await reverseGeocodeCoords(35.6569, 139.6949);
+    assert.equal(rev.area, '東京都・渋谷区');
+    assert.equal(rev.address, '東京都渋谷区円山町');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+

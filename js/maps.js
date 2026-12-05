@@ -3,35 +3,140 @@
  * and interactive map rendering (Leaflet + offline Canvas/SVG fallback).
  */
 
+const SHORT_MAPS_HOST_RE = /^(?:maps\.app\.goo\.gl|goo\.gl|g\.co)$/i;
+
+const JP_PREF_BY_ISO = {
+  'JP-01': '北海道', 'JP-02': '青森県', 'JP-03': '岩手県', 'JP-04': '宮城県', 'JP-05': '秋田県',
+  'JP-06': '山形県', 'JP-07': '福島県', 'JP-08': '茨城県', 'JP-09': '栃木県', 'JP-10': '群馬県',
+  'JP-11': '埼玉県', 'JP-12': '千葉県', 'JP-13': '東京都', 'JP-14': '神奈川県', 'JP-15': '新潟県',
+  'JP-16': '富山県', 'JP-17': '石川県', 'JP-18': '福井県', 'JP-19': '山梨県', 'JP-20': '長野県',
+  'JP-21': '岐阜県', 'JP-22': '静岡県', 'JP-23': '愛知県', 'JP-24': '三重県', 'JP-25': '滋賀県',
+  'JP-26': '京都府', 'JP-27': '大阪府', 'JP-28': '兵庫県', 'JP-29': '奈良県', 'JP-30': '和歌山県',
+  'JP-31': '鳥取県', 'JP-32': '島根県', 'JP-33': '岡山県', 'JP-34': '広島県', 'JP-35': '山口県',
+  'JP-36': '徳島県', 'JP-37': '香川県', 'JP-38': '愛媛県', 'JP-39': '高知県', 'JP-40': '福岡県',
+  'JP-41': '佐賀県', 'JP-42': '長崎県', 'JP-43': '熊本県', 'JP-44': '大分県', 'JP-45': '宮崎県',
+  'JP-46': '鹿児島県', 'JP-47': '沖縄県'
+};
+
+function parseDmsCoords(input) {
+  const dmsRe = /(\d{1,3})°\s*(\d{1,2})['′]\s*(\d{1,2}(?:\.\d+)?)["″]?\s*([NSns])\s*[,/\s]+\s*(\d{1,3})°\s*(\d{1,2})['′]\s*(\d{1,2}(?:\.\d+)?)["″]?\s*([EWew])/;
+  const m = input.match(dmsRe);
+  if (!m) return null;
+  let lat = Number(m[1]) + Number(m[2]) / 60 + Number(m[3]) / 3600;
+  let lng = Number(m[5]) + Number(m[6]) / 60 + Number(m[7]) / 3600;
+  if (m[4].toUpperCase() === 'S') lat = -lat;
+  if (m[8].toUpperCase() === 'W') lng = -lng;
+  lat = Number(lat.toFixed(6));
+  lng = Number(lng.toFixed(6));
+  return isValidLatLng(lat, lng) ? { lat, lng } : null;
+}
+
+function cleanSharedText(text) {
+  return String(text || '')
+    .replace(/Google\s*マップで共有|Shared from Google Maps|Google\s*Maps/gi, '')
+    .replace(/^[\s·・\-:：]+|[\s·・\-:：]+$/g, '')
+    .trim();
+}
+
+function extractCoordSuffix(text) {
+  const raw = String(text || '').trim();
+  const m = raw.match(/^(.*?)\s*(?:loc:)?(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)$/i);
+  if (!m) return null;
+  const pLat = Number(m[2]);
+  const pLng = Number(m[3]);
+  if (!isValidLatLng(pLat, pLng)) return null;
+  return {
+    lat: pLat,
+    lng: pLng,
+    label: m[1].trim() || null
+  };
+}
+
 /**
- * Parse coordinates and optional place name from various Google Maps URL formats
- * or raw "lat, lng" text.
+ * Parse coordinates and optional place name / query from various Google Maps URL formats,
+ * share sheet text, or raw "lat, lng" / DMS text.
  * @param {string} rawInput
- * @returns {{ lat: number | null, lng: number | null, placeName: string | null, query: string | null }}
+ * @returns {{ lat: number | null, lng: number | null, placeName: string | null, query: string | null, url: string | null, isShortUrl: boolean, placeId: string | null, sharedText: string | null }}
  */
 export function parseGoogleMapsInput(rawInput) {
   const input = String(rawInput || '').trim();
   if (!input) {
-    return { lat: null, lng: null, placeName: null, query: null };
+    return {
+      lat: null,
+      lng: null,
+      placeName: null,
+      query: null,
+      url: null,
+      isShortUrl: false,
+      placeId: null,
+      sharedText: null
+    };
   }
 
   let lat = null;
   let lng = null;
   let placeName = null;
   let query = null;
+  let extractedUrl = null;
+  let isShortUrl = false;
+  let placeId = null;
+  let sharedText = null;
 
   // 1. Raw coordinate pair e.g. "35.658034, 139.701636"
-  const rawCoordMatch = input.match(/^(-?\d{1,2}\.\d+)\s*[,\s]\s*(-?\d{1,3}\.\d+)$/);
+  const rawCoordMatch = input.match(/^(-?\d{1,2}(?:\.\d+)?)\s*[,\s]\s*(-?\d{1,3}(?:\.\d+)?)$/);
   if (rawCoordMatch) {
     const parsedLat = Number(rawCoordMatch[1]);
     const parsedLng = Number(rawCoordMatch[2]);
     if (isValidLatLng(parsedLat, parsedLng)) {
-      return { lat: parsedLat, lng: parsedLng, placeName: null, query: null };
+      return {
+        lat: parsedLat,
+        lng: parsedLng,
+        placeName: null,
+        query: null,
+        url: null,
+        isShortUrl: false,
+        placeId: null,
+        sharedText: null
+      };
     }
   }
 
+  // 1b. DMS coordinate pair e.g. 35°39'28.9"N 139°42'05.9"E
+  const dms = parseDmsCoords(input);
+  if (dms && !/https?:\/\//i.test(input)) {
+    return {
+      lat: dms.lat,
+      lng: dms.lng,
+      placeName: null,
+      query: null,
+      url: null,
+      isShortUrl: false,
+      placeId: null,
+      sharedText: null
+    };
+  }
+
+  // Extract URL even when wrapped inside share text (e.g. "麺処 琥珀\nhttps://maps.app.goo.gl/...")
+  const urlMatch = input.match(/https?:\/\/[^\s<>"{}|\\^`[\]]+/i);
+  if (urlMatch) {
+    extractedUrl = urlMatch[0].replace(/[.,;!?)\]]+$/, '');
+    const remainder = cleanSharedText(input.replace(urlMatch[0], ' '));
+    if (remainder) {
+      sharedText = remainder;
+      const firstLine = remainder
+        .split(/[\r\n·]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)[0];
+      if (firstLine) {
+        placeName = firstLine;
+      }
+    }
+  }
+
+  const parseTarget = extractedUrl || input;
+
   // 2. !3dLAT!4dLNG (most accurate pin location in Google Maps place URLs)
-  const bangMatch = input.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/);
+  const bangMatch = parseTarget.match(/!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/);
   if (bangMatch) {
     const pLat = Number(bangMatch[1]);
     const pLng = Number(bangMatch[2]);
@@ -41,9 +146,22 @@ export function parseGoogleMapsInput(rawInput) {
     }
   }
 
+  // 2b. !1dLNG!2dLAT fallback when !3d/!4d is absent
+  if (lat === null || lng === null) {
+    const bangAltMatch = parseTarget.match(/!1d(-?\d+(?:\.\d+)?)!2d(-?\d+(?:\.\d+)?)/);
+    if (bangAltMatch) {
+      const pLng = Number(bangAltMatch[1]);
+      const pLat = Number(bangAltMatch[2]);
+      if (isValidLatLng(pLat, pLng)) {
+        lat = pLat;
+        lng = pLng;
+      }
+    }
+  }
+
   // 3. @LAT,LNG,ZOOM in Google Maps URLs
   if (lat === null || lng === null) {
-    const atMatch = input.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
+    const atMatch = parseTarget.match(/@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/);
     if (atMatch) {
       const pLat = Number(atMatch[1]);
       const pLng = Number(atMatch[2]);
@@ -54,40 +172,145 @@ export function parseGoogleMapsInput(rawInput) {
     }
   }
 
-  // 4. Query parameters (?q=lat,lng or ?ll=lat,lng or ?query=...)
-  try {
-    if (/^https?:\/\//i.test(input)) {
-      const urlObj = new URL(input);
-      const qParam = urlObj.searchParams.get('q') || urlObj.searchParams.get('query') || urlObj.searchParams.get('ll');
+  // 4. Query parameters (?q=..., ?query=..., ?ll=..., ?center=..., ?destination=..., ?query_place_id=...)
+  if (extractedUrl) {
+    try {
+      const urlObj = new URL(extractedUrl);
+      isShortUrl = SHORT_MAPS_HOST_RE.test(urlObj.hostname);
+
+      const pidParam = urlObj.searchParams.get('query_place_id') || urlObj.searchParams.get('place_id');
+      if (pidParam) {
+        placeId = pidParam.trim();
+      }
+
+      const qParam =
+        urlObj.searchParams.get('q') ||
+        urlObj.searchParams.get('query') ||
+        urlObj.searchParams.get('destination') ||
+        urlObj.searchParams.get('daddr') ||
+        urlObj.searchParams.get('ll') ||
+        urlObj.searchParams.get('sll') ||
+        urlObj.searchParams.get('center');
+
       if (qParam) {
-        const qCoord = qParam.match(/^(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)$/);
-        if (qCoord && (lat === null || lng === null)) {
-          const pLat = Number(qCoord[1]);
-          const pLng = Number(qCoord[2]);
-          if (isValidLatLng(pLat, pLng)) {
-            lat = pLat;
-            lng = pLng;
-          }
+        const cleanedQ = qParam.replace(/\+/g, ' ').trim();
+        if (/^place_id:/i.test(cleanedQ)) {
+          placeId = placeId || cleanedQ.replace(/^place_id:/i, '').trim();
         } else {
-          query = qParam;
+          const coordInfo = extractCoordSuffix(cleanedQ);
+          if (coordInfo) {
+            if (lat === null || lng === null) {
+              lat = coordInfo.lat;
+              lng = coordInfo.lng;
+            }
+            if (coordInfo.label && !placeName) {
+              placeName = coordInfo.label;
+            }
+          } else {
+            query = cleanedQ;
+          }
         }
       }
 
       // Extract place name from /maps/place/NAME/
       const placePathMatch = urlObj.pathname.match(/\/maps\/place\/([^/]+)/);
-      if (placePathMatch && placePathMatch[1]) {
-        placeName = decodeURIComponent(placePathMatch[1].replace(/\+/g, ' '));
+      if (placePathMatch && placePathMatch[1] && !placePathMatch[1].startsWith('@')) {
+        try {
+          placeName = decodeURIComponent(placePathMatch[1].replace(/\+/g, ' ')).trim();
+        } catch {
+          placeName = placePathMatch[1].replace(/\+/g, ' ').trim();
+        }
       }
+
+      // Extract search query from /maps/search/QUERY/
+      if (!placeName && !query) {
+        const searchPathMatch = urlObj.pathname.match(/\/maps\/search\/([^/]+)/);
+        if (searchPathMatch && searchPathMatch[1] && !searchPathMatch[1].startsWith('@')) {
+          try {
+            const decoded = decodeURIComponent(searchPathMatch[1].replace(/\+/g, ' ')).trim();
+            const coordInfo = extractCoordSuffix(decoded);
+            if (coordInfo) {
+              if (lat === null || lng === null) {
+                lat = coordInfo.lat;
+                lng = coordInfo.lng;
+              }
+              if (coordInfo.label) placeName = coordInfo.label;
+            } else if (decoded) {
+              query = decoded;
+            }
+          } catch {
+            // ignore
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed URL parsing errors
     }
-  } catch {
-    // Ignore malformed URL parsing errors and treat as plain search text
   }
 
-  if (lat === null && !placeName && !query && !/^https?:\/\//i.test(input)) {
+  if (lat === null && !placeName && !query && !extractedUrl) {
     query = input;
   }
 
-  return { lat, lng, placeName, query };
+  return {
+    lat,
+    lng,
+    placeName,
+    query,
+    url: extractedUrl,
+    isShortUrl,
+    placeId,
+    sharedText
+  };
+}
+
+/**
+ * Resolve a Google Maps input (including short links like maps.app.goo.gl when local/proxy resolver exists).
+ */
+export async function resolveGoogleMapsLink(rawInput) {
+  const initial = parseGoogleMapsInput(rawInput);
+  if (!initial.isShortUrl || !initial.url || isValidLatLng(initial.lat, initial.lng)) {
+    return {
+      ...initial,
+      resolvedUrl: initial.url,
+      resolveFailedShortUrl: false
+    };
+  }
+
+  if (typeof fetch === 'function' && typeof window !== 'undefined' && window.location?.protocol?.startsWith('http')) {
+    try {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 3500) : null;
+      const res = await fetch(`/api/resolve-maps-url?url=${encodeURIComponent(initial.url)}`, {
+        signal: controller?.signal
+      });
+      if (timer) clearTimeout(timer);
+      if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
+        const data = await res.json();
+        if (data?.resolvedUrl) {
+          const reparsed = parseGoogleMapsInput(data.resolvedUrl);
+          return {
+            ...reparsed,
+            placeName: reparsed.placeName || data.title || initial.placeName,
+            query: reparsed.query || initial.query,
+            sharedText: initial.sharedText,
+            url: data.resolvedUrl,
+            resolvedUrl: data.resolvedUrl,
+            isShortUrl: false,
+            resolveFailedShortUrl: false
+          };
+        }
+      }
+    } catch {
+      // Static hosting without /api/resolve-maps-url falls through cleanly
+    }
+  }
+
+  return {
+    ...initial,
+    resolvedUrl: initial.url,
+    resolveFailedShortUrl: true
+  };
 }
 
 export function isValidLatLng(lat, lng) {
@@ -272,6 +495,8 @@ export function normalizeNominatimResult(item, index = 0) {
   const lng = Number(item?.lon);
   const addr = item?.address || {};
   const rawName =
+    item?.namedetails?.['name:ja'] ||
+    item?.namedetails?.name ||
     item?.name ||
     addr.shop ||
     addr.amenity ||
@@ -279,11 +504,19 @@ export function normalizeNominatimResult(item, index = 0) {
     addr.cafe ||
     String(item?.display_name || '').split(',')[0] ||
     '名称不明';
-  const pref = addr.province || addr.state || '';
-  const city = addr.city || addr.ward || addr.town || addr.village || addr.suburb || '';
-  const road = [addr.suburb || addr.neighbourhood, addr.road, addr.house_number].filter(Boolean).join('');
-  const fullAddress = [pref, city, road].filter(Boolean).join('') || String(item?.display_name || '').split(',').slice(0, 3).reverse().join('');
-  const area = [pref, city].filter(Boolean).join('・') || extractShortAreaFromJapaneseAddress(fullAddress);
+  const pref = addr.province || addr.state || JP_PREF_BY_ISO[addr['ISO3166-2-lvl4']] || '';
+  const city = addr.city || addr.ward || addr.town || addr.village || '';
+  const sub = addr.suburb || addr.quarter || addr.neighbourhood || '';
+  const roadParts = [sub, addr.road, addr.house_number].filter((p) => p && p !== city);
+  const fullAddress =
+    [pref, city, ...roadParts].filter(Boolean).join('') ||
+    String(item?.display_name || '')
+      .split(',')
+      .slice(0, 3)
+      .reverse()
+      .join('')
+      .trim();
+  const area = [pref, city || sub].filter(Boolean).join('・') || extractShortAreaFromJapaneseAddress(fullAddress);
   const types = [item?.category, item?.type, addr.amenity, addr.shop].filter(Boolean);
 
   const valid = isValidLatLng(lat, lng);
@@ -474,56 +707,271 @@ async function searchViaGooglePlaces({ query, location, apiKey, mode }) {
   throw new Error('Places APIが有効化されていません。');
 }
 
+const OVERPASS_ENDPOINTS = [
+  'https://overpass-api.de/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter'
+];
+
+const FOOD_POI_TYPE_RE = /(restaurant|cafe|fast_food|bakery|bar|pub|izakaya|ice_cream|confectionery|pastry|tea|coffee|food_court|deli|seafood|beverages|ramen|sushi|shop)/i;
+
+export function normalizeSearchQuery(raw = '') {
+  return String(raw || '')
+    .replace(/\u3000/g, ' ')
+    .replace(/[！-～]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function stripBranchSuffix(token = '') {
+  return String(token || '')
+    .replace(/(?:本店|総本店|支店|駅前店|東口店|西口店|南口店|北口店|店)$/u, '')
+    .trim();
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 6000) {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    return await fetch(url, {
+      ...options,
+      signal: controller?.signal
+    });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function fetchNominatimSearch(q, { location = null, bounded = false, limit = 10 } = {}) {
+  const params = new URLSearchParams({
+    q,
+    format: 'jsonv2',
+    addressdetails: '1',
+    namedetails: '1',
+    countrycodes: 'jp',
+    limit: String(limit),
+    'accept-language': 'ja'
+  });
+  if (isValidLatLng(location?.lat, location?.lng)) {
+    const d = bounded ? 0.025 : 0.08;
+    params.set('viewbox', `${location.lng - d},${location.lat + d},${location.lng + d},${location.lat - d}`);
+    if (bounded) params.set('bounded', '1');
+  }
+  const res = await fetchWithTimeout(`https://nominatim.openstreetmap.org/search?${params.toString()}`, {}, 6500);
+  if (!res.ok) throw new Error(`スポット検索エラー (${res.status})`);
+  const data = await res.json();
+  return (Array.isArray(data) ? data : []).map((item, idx) => normalizeNominatimResult(item, idx));
+}
+
+async function fetchOverpassQuery(overpassQuery, timeoutMs = 5500) {
+  for (const endpoint of OVERPASS_ENDPOINTS) {
+    try {
+      const res = await fetchWithTimeout(
+        endpoint,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+          body: `data=${encodeURIComponent(overpassQuery)}`
+        },
+        timeoutMs
+      );
+      if (!res.ok) continue;
+      const data = await res.json();
+      if (Array.isArray(data?.elements)) {
+        return data.elements;
+      }
+    } catch {
+      // Try next mirror
+    }
+  }
+  return null;
+}
+
+function dedupeAndRankPlaces(places, anchorLoc = null) {
+  const seen = new Set();
+  const unique = [];
+  for (const p of places) {
+    if (!p || !isValidLatLng(p.lat, p.lng)) continue;
+    const key = `${p.name}|${p.lat.toFixed(4)}|${p.lng.toFixed(4)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(p);
+  }
+  unique.sort((a, b) => {
+    const aFood = FOOD_POI_TYPE_RE.test((a.types || []).join(' ')) ? 1 : 0;
+    const bFood = FOOD_POI_TYPE_RE.test((b.types || []).join(' ')) ? 1 : 0;
+    if (aFood !== bFood) return bFood - aFood;
+    if (anchorLoc && isValidLatLng(anchorLoc.lat, anchorLoc.lng)) {
+      const da = haversineDistanceKm(anchorLoc.lat, anchorLoc.lng, a.lat, a.lng) ?? 9999;
+      const db = haversineDistanceKm(anchorLoc.lat, anchorLoc.lng, b.lat, b.lng) ?? 9999;
+      return da - db;
+    }
+    return 0;
+  });
+  return unique;
+}
+
+function isAreaLikeToken(token) {
+  return /(?:都|道|府|県|市|区|町|村|駅|銀座|渋谷|新宿|池袋|表参道|原宿|六本木|恵比寿|中目黒|代官山|上野|浅草|秋葉原|吉祥寺|下北沢|自由が丘|横浜|川崎|大宮|梅田|難波|心斎橋|天王寺|京都|河原町|祇園|名古屋|栄|博多|天神|札幌|仙台|広島|三田|清澄白河|谷中)$/u.test(
+    token
+  );
+}
+
 async function searchViaOsm({ query, location, mode }) {
   if (mode === 'nearby' && !query && isValidLatLng(location?.lat, location?.lng)) {
     const overpassQuery = `
-      [out:json][timeout:12];
+      [out:json][timeout:10];
       (
         node(around:900,${location.lat},${location.lng})[amenity~"^(restaurant|cafe|fast_food|bakery|bar|pub|ice_cream|izakaya)$"][name];
         way(around:900,${location.lat},${location.lng})[amenity~"^(restaurant|cafe|fast_food|bakery|bar|pub|ice_cream|izakaya)$"][name];
       );
       out center 18;
     `;
-    const res = await fetch('https://overpass-api.de/api/interpreter', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
-      body: `data=${encodeURIComponent(overpassQuery)}`
-    });
-    if (!res.ok) throw new Error(`周辺スポット検索エラー (${res.status})`);
-    const data = await res.json();
-    const list = (data?.elements || [])
-      .map((el, idx) => normalizeOverpassElement(el, idx))
-      .filter(Boolean);
+    const elements = await fetchOverpassQuery(overpassQuery, 6500);
+    if (elements && elements.length > 0) {
+      const list = elements
+        .map((el, idx) => normalizeOverpassElement(el, idx))
+        .filter(Boolean);
+      list.sort((a, b) => {
+        const da = haversineDistanceKm(location.lat, location.lng, a.lat, a.lng) ?? 9999;
+        const db = haversineDistanceKm(location.lat, location.lng, b.lat, b.lng) ?? 9999;
+        return da - db;
+      });
+      return list.slice(0, 12);
+    }
 
-    // Sort nearest first
-    list.sort((a, b) => {
-      const da = haversineDistanceKm(location.lat, location.lng, a.lat, a.lng) ?? 9999;
-      const db = haversineDistanceKm(location.lat, location.lng, b.lat, b.lng) ?? 9999;
-      return da - db;
-    });
-    return list.slice(0, 12);
+    // Fallback to Nominatim bounded food search when Overpass is unavailable
+    const [restRes, cafeRes] = await Promise.allSettled([
+      fetchNominatimSearch('restaurant', { location, bounded: true, limit: 8 }),
+      fetchNominatimSearch('cafe', { location, bounded: true, limit: 6 })
+    ]);
+    const combined = [
+      ...(restRes.status === 'fulfilled' ? restRes.value : []),
+      ...(cafeRes.status === 'fulfilled' ? cafeRes.value : [])
+    ];
+    return dedupeAndRankPlaces(combined, location).slice(0, 12);
   }
 
-  const q = String(query || '').trim();
+  const q = normalizeSearchQuery(query);
   if (!q) return [];
 
-  const params = new URLSearchParams({
-    q,
-    format: 'jsonv2',
-    addressdetails: '1',
-    countrycodes: 'jp',
-    limit: '10',
-    'accept-language': 'ja'
-  });
-  if (isValidLatLng(location?.lat, location?.lng)) {
-    const d = 0.08;
-    params.set('viewbox', `${location.lng - d},${location.lat + d},${location.lng + d},${location.lat - d}`);
+  // Stage 1: Direct Nominatim search
+  let results = await fetchNominatimSearch(q, { location, bounded: false, limit: 10 });
+  const hasFoodHit = results.some((r) => FOOD_POI_TYPE_RE.test((r.types || []).join(' ')));
+  if (results.length >= 2 && hasFoodHit) {
+    return dedupeAndRankPlaces(results, location).slice(0, 10);
   }
 
-  const res = await fetch(`https://nominatim.openstreetmap.org/search?${params.toString()}`);
-  if (!res.ok) throw new Error(`スポット検索エラー (${res.status})`);
-  const data = await res.json();
-  return (Array.isArray(data) ? data : []).map((item, idx) => normalizeNominatimResult(item, idx));
+  // Stage 2: Multi-token relaxation (e.g. "ラーメン二郎 三田本店", "ブルーボトルコーヒー 清澄白河", "渋谷 ラーメン")
+  const tokens = q.split(/\s+/).filter(Boolean);
+  let anchorLoc = location;
+
+  if (tokens.length >= 2) {
+    const first = tokens[0];
+    const last = tokens[tokens.length - 1];
+    const areaCandidate = isAreaLikeToken(first)
+      ? first
+      : isAreaLikeToken(last)
+        ? last
+        : stripBranchSuffix(last) || last;
+    const shopTokens = areaCandidate === first ? tokens.slice(1) : tokens.slice(0, -1);
+    const shopQuery = shopTokens.join(' ').trim();
+
+    if (areaCandidate) {
+      try {
+        const areaMatches = await fetchNominatimSearch(stripBranchSuffix(areaCandidate) || areaCandidate, {
+          limit: 1
+        });
+        if (areaMatches[0] && isValidLatLng(areaMatches[0].lat, areaMatches[0].lng)) {
+          anchorLoc = { lat: areaMatches[0].lat, lng: areaMatches[0].lng };
+        }
+      } catch {
+        // Ignore area lookup errors
+      }
+    }
+
+    if (shopQuery) {
+      const relaxedQueries = Array.from(
+        new Set([shopQuery, stripBranchSuffix(shopQuery)].filter(Boolean))
+      );
+      for (const rq of relaxedQueries) {
+        try {
+          const boundedHits = anchorLoc
+            ? await fetchNominatimSearch(rq, { location: anchorLoc, bounded: true, limit: 8 })
+            : [];
+          if (boundedHits.length > 0) {
+            results = [...results, ...boundedHits];
+            break;
+          }
+          const wideHits = await fetchNominatimSearch(rq, { location: anchorLoc, bounded: false, limit: 8 });
+          if (wideHits.length > 0) {
+            results = [...results, ...wideHits];
+            break;
+          }
+        } catch {
+          // continue fallback
+        }
+      }
+    }
+  } else if (tokens.length === 1) {
+    const stripped = stripBranchSuffix(tokens[0]);
+    if (stripped && stripped !== tokens[0]) {
+      try {
+        const strippedHits = await fetchNominatimSearch(stripped, { location, bounded: false, limit: 8 });
+        results = [...results, ...strippedHits];
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  // Stage 3: If still empty and we have an anchor location, try Overpass name regex
+  if (results.length === 0 && isValidLatLng(anchorLoc?.lat, anchorLoc?.lng)) {
+    const mainToken = stripBranchSuffix(tokens[0] || q) || q;
+    const safeRegex = mainToken.replace(/[.*+?^${}()|[\]\\"]/g, '');
+    if (safeRegex.length >= 2) {
+      const ovQuery = `
+        [out:json][timeout:8];
+        (
+          node(around:3000,${anchorLoc.lat},${anchorLoc.lng})["name"~"${safeRegex}",i];
+          way(around:3000,${anchorLoc.lat},${anchorLoc.lng})["name"~"${safeRegex}",i];
+        );
+        out center 10;
+      `;
+      const elements = await fetchOverpassQuery(ovQuery, 4500);
+      if (elements && elements.length > 0) {
+        const ovPlaces = elements.map((el, idx) => normalizeOverpassElement(el, idx)).filter(Boolean);
+        results = [...results, ...ovPlaces];
+      }
+    }
+  }
+
+  return dedupeAndRankPlaces(results, anchorLoc).slice(0, 10);
+}
+
+/**
+ * Reverse-geocode coordinates into Japanese address and short area label.
+ */
+export async function reverseGeocodeCoords(lat, lng) {
+  if (!isValidLatLng(lat, lng)) return { address: '', area: '' };
+  try {
+    const params = new URLSearchParams({
+      lat: String(lat),
+      lon: String(lng),
+      format: 'jsonv2',
+      addressdetails: '1',
+      'accept-language': 'ja'
+    });
+    const res = await fetchWithTimeout(`https://nominatim.openstreetmap.org/reverse?${params.toString()}`, {}, 4500);
+    if (!res.ok) return { address: '', area: '' };
+    const data = await res.json();
+    const normalized = normalizeNominatimResult(data);
+    return {
+      address: normalized.address || '',
+      area: normalized.area || ''
+    };
+  } catch {
+    return { address: '', area: '' };
+  }
 }
 
 /**
