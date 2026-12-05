@@ -363,6 +363,16 @@ function bindEvents() {
     runMapPlaceSearch({ query, mode: 'text' });
   });
 
+  document.getElementById('map-place-query').addEventListener('paste', () => {
+    setTimeout(() => {
+      const val = document.getElementById('map-place-query').value.trim();
+      const parsed = parseGoogleMapsInput(val);
+      if (parsed.url || isValidLatLng(parsed.lat, parsed.lng)) {
+        runMapPlaceSearch({ query: val, mode: 'text' });
+      }
+    }, 60);
+  });
+
   document.getElementById('btn-map-nearby').addEventListener('click', async () => {
     let loc = state.userLocation;
     if (!loc) {
@@ -982,15 +992,28 @@ function renderMapView() {
     if (results.length === 0) {
       const lastQ = state.mapSearch.lastQuery || '';
       if (lastQ) {
-        listEl.innerHTML = `
-          <div style="padding:16px;text-align:center;color:var(--muted);font-size:0.82rem;display:flex;flex-direction:column;gap:10px;align-items:center;">
-            <div>「<strong>${escapeHtml(lastQ)}</strong>」の候補が地図データから見つかりませんでした。</div>
-            <div style="display:flex;flex-wrap:wrap;gap:6px;justify-content:center;">
-              <button type="button" class="btn btn-primary btn-xs" id="btn-map-record-raw">＋ この店名で記録を作成</button>
-              <a class="btn btn-secondary btn-xs" href="${escapeHtml(buildGoogleMapsSearchHelperUrl(lastQ, state.userLocation))}" target="_blank" rel="noopener noreferrer">↗ Googleマップで探す</a>
+        const parsedLast = parseGoogleMapsInput(lastQ);
+        if (parsedLast.isShortUrl && parsedLast.url && !isValidLatLng(parsedLast.lat, parsedLast.lng)) {
+          listEl.innerHTML = `
+            <div style="padding:16px;text-align:center;color:var(--muted);font-size:0.82rem;display:flex;flex-direction:column;gap:10px;align-items:center;">
+              <div>短縮URL（<code>maps.app.goo.gl</code> 等）はブラウザから直接座標を取得できません。下のボタンでリンクを開き、アドレスバーの長いURLを貼るか、店名で検索してください。</div>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;justify-content:center;">
+                <a class="btn btn-primary btn-xs" href="${escapeHtml(parsedLast.url)}" target="_blank" rel="noopener noreferrer">↗ リンクを開いて長いURLをコピー</a>
+                <button type="button" class="btn btn-secondary btn-xs" id="btn-map-record-raw">＋ URLを入れて記録画面へ</button>
+              </div>
             </div>
-          </div>
-        `;
+          `;
+        } else {
+          listEl.innerHTML = `
+            <div style="padding:16px;text-align:center;color:var(--muted);font-size:0.82rem;display:flex;flex-direction:column;gap:10px;align-items:center;">
+              <div>「<strong>${escapeHtml(lastQ)}</strong>」の候補が地図データから見つかりませんでした。</div>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;justify-content:center;">
+                <button type="button" class="btn btn-primary btn-xs" id="btn-map-record-raw">＋ この店名で記録を作成</button>
+                <a class="btn btn-secondary btn-xs" href="${escapeHtml(buildGoogleMapsSearchHelperUrl(lastQ, state.userLocation))}" target="_blank" rel="noopener noreferrer">↗ Googleマップで探す</a>
+              </div>
+            </div>
+          `;
+        }
         document.getElementById('btn-map-record-raw')?.addEventListener('click', () => {
           const parsed = parseGoogleMapsInput(lastQ);
           openEditorModal({

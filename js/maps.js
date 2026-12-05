@@ -1094,20 +1094,39 @@ export class MapController {
       attributionControl: true
     }).setView([35.6762, 139.73], 12);
 
-    const tileLayer = L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+    const primaryLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 19,
-      attribution: '&copy; OpenStreetMap &copy; CARTO'
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors'
     });
 
-    let tileErrors = 0;
-    tileLayer.on('tileerror', () => {
-      tileErrors += 1;
-      if (tileErrors >= 4 && this.mode === 'leaflet') {
+    const fallbackGsiLayer = L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png', {
+      minZoom: 5,
+      maxNativeZoom: 18,
+      maxZoom: 19,
+      attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener noreferrer">国土地理院</a>'
+    });
+
+    let activeLayer = primaryLayer;
+    let primaryErrors = 0;
+    let fallbackErrors = 0;
+
+    primaryLayer.on('tileerror', () => {
+      primaryErrors += 1;
+      if (primaryErrors >= 4 && activeLayer === primaryLayer && this.leafletMap) {
+        this.leafletMap.removeLayer(primaryLayer);
+        activeLayer = fallbackGsiLayer;
+        fallbackGsiLayer.addTo(this.leafletMap);
+      }
+    });
+
+    fallbackGsiLayer.on('tileerror', () => {
+      fallbackErrors += 1;
+      if (fallbackErrors >= 4 && activeLayer === fallbackGsiLayer && this.mode === 'leaflet') {
         this.switchToVectorFallback();
       }
     });
 
-    tileLayer.addTo(this.leafletMap);
+    primaryLayer.addTo(this.leafletMap);
     this.markersLayer = L.layerGroup().addTo(this.leafletMap);
 
     if (this.onPickLocation) {
