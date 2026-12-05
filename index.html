@@ -524,7 +524,7 @@
 
           <label class="field">
             <span>使った金額（円・任意）</span>
-            <input type="number" id="field-price" min="0" step="50" placeholder="例：1200" />
+            <input type="number" id="field-price" min="0" step="1" inputmode="numeric" placeholder="例：1200" />
           </label>
         </div>
 
@@ -583,11 +583,11 @@
             </label>
             <label class="field">
               <span>緯度 (lat)</span>
-              <input type="number" id="field-lat" step="0.000001" placeholder="35.658034" />
+              <input type="number" id="field-lat" step="any" min="-90" max="90" inputmode="decimal" placeholder="35.658034" />
             </label>
             <label class="field">
               <span>経度 (lng)</span>
-              <input type="number" id="field-lng" step="0.000001" placeholder="139.701636" />
+              <input type="number" id="field-lng" step="any" min="-180" max="180" inputmode="decimal" placeholder="139.701636" />
             </label>
           </div>
         </div>

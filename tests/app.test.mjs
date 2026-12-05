@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 import {
   parseGoogleMapsInput,
@@ -338,5 +339,19 @@ test('reverseGeocodeCoords extracts Tokyo ward address and area from Nominatim I
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('index.html allows arbitrary decimal precision for lat/lng and 1-yen increments for price', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const latTag = html.match(/<input[^>]*id="field-lat"[^>]*>/i)?.[0] || '';
+  const lngTag = html.match(/<input[^>]*id="field-lng"[^>]*>/i)?.[0] || '';
+  const priceTag = html.match(/<input[^>]*id="field-price"[^>]*>/i)?.[0] || '';
+
+  assert.match(latTag, /step="any"/);
+  assert.doesNotMatch(latTag, /step="0\.000001"/);
+  assert.match(lngTag, /step="any"/);
+  assert.doesNotMatch(lngTag, /step="0\.000001"/);
+  assert.match(priceTag, /step="1"/);
+  assert.doesNotMatch(priceTag, /step="50"/);
 });
 

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mogulog-v7';
+const CACHE_NAME = 'mogulog-v8';
 const ASSETS = [
   './',
   './index.html',
