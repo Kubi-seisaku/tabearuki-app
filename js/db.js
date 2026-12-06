@@ -116,9 +116,30 @@ export const SAMPLE_VISITS = [
   }
 ];
 
+export function formatLocalDate(date = new Date()) {
+  const d = date instanceof Date ? date : new Date(date);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function isSafeImageSrc(src) {
+  if (typeof src !== 'string') return false;
+  const s = src.trim();
+  if (!s) return false;
+  if (/^data:image\/(?!svg\+xml)[a-z0-9.+-]+;base64,[a-z0-9+/=\s]+$/i.test(s)) return true;
+  if (/^(?:\.?\/assets\/|https?:\/\/|blob:)[^\s"'<>]+$/i.test(s)) return true;
+  return false;
+}
+
+let dbPromise = null;
+
 function openDatabase() {
-  return new Promise((resolve, reject) => {
+  if (dbPromise) return dbPromise;
+  dbPromise = new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
+      dbPromise = null;
       reject(new Error('IndexedDB is not available'));
       return;
     }
@@ -132,20 +153,44 @@ function openDatabase() {
         store.createIndex('rating', 'rating', { unique: false });
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+      db.onclose = () => {
+        dbPromise = null;
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      dbPromise = null;
+      reject(req.error);
+    };
   });
+  return dbPromise;
 }
 
 export async function ensureSeeded() {
   const existing = await getAllVisits();
   if (existing.length > 0) return existing;
-  if (localStorage.getItem(SEEDED_KEY) === 'cleared') return [];
+  try {
+    if (typeof localStorage !== 'undefined' && localStorage.getItem(SEEDED_KEY) === 'cleared') return [];
+  } catch {
+    // Ignore storage access error
+  }
 
   for (const item of SAMPLE_VISITS) {
-    await saveVisit(item);
+    await saveVisit({ ...item, preserveUpdatedAt: true });
   }
-  localStorage.setItem(SEEDED_KEY, '1');
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(SEEDED_KEY, '1');
+    }
+  } catch {
+    // Ignore storage access error
+  }
   return getAllVisits();
 }
 
@@ -173,7 +218,7 @@ export async function saveVisit(visit) {
   const record = {
     ...visit,
     id: visit.id || `visit-${now}-${Math.random().toString(36).slice(2, 7)}`,
-    rating: Number(visit.rating) || 5,
+    rating: Math.max(1, Math.min(5, Math.round(Number(visit.rating) || 5))),
     tags: Array.isArray(visit.tags) ? visit.tags : [],
     photos: Array.isArray(visit.photos) ? visit.photos : [],
     createdAt: visit.createdAt || now,
@@ -186,40 +231,49 @@ export async function saveVisit(visit) {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite');
     const store = tx.objectStore(STORE_NAME);
-    const req = store.put(record);
-    req.onsuccess = () => resolve(record);
-    req.onerror = () => reject(req.error);
+    store.put(record);
+    tx.oncomplete = () => resolve(record);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Transaction aborted'));
   });
 }
 
 export async function deleteVisit(id) {
   const db = await openDatabase();
-  recordTombstone(id);
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite');
     const store = tx.objectStore(STORE_NAME);
-    const req = store.delete(id);
-    req.onsuccess = () => resolve();
-    req.onerror = () => reject(req.error);
+    store.delete(id);
+    tx.oncomplete = () => {
+      recordTombstone(id);
+      resolve();
+    };
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Transaction aborted'));
   });
 }
 
 export async function clearAllVisits({ markCleared = true, recordTombstonesForIds = [] } = {}) {
   const db = await openDatabase();
-  for (const id of recordTombstonesForIds) {
-    recordTombstone(id);
-  }
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite');
     const store = tx.objectStore(STORE_NAME);
-    const req = store.clear();
-    req.onsuccess = () => {
+    store.clear();
+    tx.oncomplete = () => {
+      for (const id of recordTombstonesForIds) {
+        recordTombstone(id);
+      }
       if (markCleared && typeof localStorage !== 'undefined') {
-        localStorage.setItem(SEEDED_KEY, 'cleared');
+        try {
+          localStorage.setItem(SEEDED_KEY, 'cleared');
+        } catch {
+          // Ignore storage error
+        }
       }
       resolve();
     };
-    req.onerror = () => reject(req.error);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Transaction aborted'));
   });
 }
 
@@ -234,23 +288,36 @@ export async function replaceAllVisits(visits) {
     }
     tx.oncomplete = () => {
       if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(SEEDED_KEY, visits.length > 0 ? '1' : 'cleared');
+        try {
+          localStorage.setItem(SEEDED_KEY, visits.length > 0 ? '1' : 'cleared');
+        } catch {
+          // Ignore storage error
+        }
       }
       resolve();
     };
     tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Transaction aborted'));
   });
 }
 
 export async function restoreSampleVisits() {
   if (typeof localStorage !== 'undefined') {
-    localStorage.removeItem(SEEDED_KEY);
+    try {
+      localStorage.removeItem(SEEDED_KEY);
+    } catch {
+      // Ignore storage error
+    }
   }
   for (const item of SAMPLE_VISITS) {
     await saveVisit(item);
   }
   if (typeof localStorage !== 'undefined') {
-    localStorage.setItem(SEEDED_KEY, '1');
+    try {
+      localStorage.setItem(SEEDED_KEY, '1');
+    } catch {
+      // Ignore storage error
+    }
   }
   return getAllVisits();
 }
@@ -262,7 +329,11 @@ export async function removeSampleVisits() {
     await deleteVisit(id);
   }
   if (typeof localStorage !== 'undefined') {
-    localStorage.setItem(SEEDED_KEY, 'cleared');
+    try {
+      localStorage.setItem(SEEDED_KEY, 'cleared');
+    } catch {
+      // Ignore storage error
+    }
   }
   return {
     removedCount: sampleIds.length,
@@ -319,27 +390,46 @@ export function validateImportPayload(rawJsonText) {
 
   return list
     .filter((item) => item && typeof item === 'object' && typeof item.name === 'string' && item.name.trim())
-    .map((item, index) => ({
-      id: typeof item.id === 'string' && item.id ? item.id : `import-${Date.now()}-${index}`,
-      isSample: Boolean(item.isSample || String(item.id || '').startsWith('sample-')),
-      name: item.name.trim(),
-      category: CATEGORIES.includes(item.category) ? item.category : 'その他',
-      area: String(item.area || '').trim(),
-      address: String(item.address || '').trim(),
-      lat: typeof item.lat === 'number' && Number.isFinite(item.lat) ? item.lat : null,
-      lng: typeof item.lng === 'number' && Number.isFinite(item.lng) ? item.lng : null,
-      placeId: String(item.placeId || '').trim(),
-      googleMapsUrl: String(item.googleMapsUrl || '').trim(),
-      visitDate: String(item.visitDate || new Date().toISOString().slice(0, 10)),
-      rating: Math.max(1, Math.min(5, Math.round(Number(item.rating) || 4))),
-      price: item.price ? Number(item.price) : null,
-      menu: String(item.menu || '').trim(),
-      memo: String(item.memo || '').trim(),
-      tags: Array.isArray(item.tags) ? item.tags.map((t) => String(t).trim()).filter(Boolean) : [],
-      photos: Array.isArray(item.photos) ? item.photos.filter((p) => typeof p === 'string') : [],
-      createdAt: Number(item.createdAt) || Date.now(),
-      updatedAt: Number(item.updatedAt) || Number(item.createdAt) || Date.now()
-    }));
+    .map((item, index) => {
+      const rawLat = item.lat !== null && item.lat !== undefined && item.lat !== '' ? Number(item.lat) : NaN;
+      const rawLng = item.lng !== null && item.lng !== undefined && item.lng !== '' ? Number(item.lng) : NaN;
+      const validCoords =
+        Number.isFinite(rawLat) &&
+        Number.isFinite(rawLng) &&
+        rawLat >= -90 &&
+        rawLat <= 90 &&
+        rawLng >= -180 &&
+        rawLng <= 180;
+
+      const hasPrice = item.price !== null && item.price !== undefined && item.price !== '';
+      const numPrice = hasPrice ? Number(item.price) : NaN;
+      const parsedPrice = Number.isFinite(numPrice) && numPrice >= 0 ? numPrice : null;
+
+      const rawUrl = String(item.googleMapsUrl || '').trim();
+      const safeGoogleMapsUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : '';
+
+      return {
+        id: typeof item.id === 'string' && item.id ? item.id : `import-${Date.now()}-${index}`,
+        isSample: Boolean(item.isSample || String(item.id || '').startsWith('sample-')),
+        name: item.name.trim(),
+        category: CATEGORIES.includes(item.category) ? item.category : 'その他',
+        area: String(item.area || '').trim(),
+        address: String(item.address || '').trim(),
+        lat: validCoords ? rawLat : null,
+        lng: validCoords ? rawLng : null,
+        placeId: String(item.placeId || '').trim(),
+        googleMapsUrl: safeGoogleMapsUrl,
+        visitDate: String(item.visitDate || formatLocalDate()),
+        rating: Math.max(1, Math.min(5, Math.round(Number(item.rating) || 4))),
+        price: parsedPrice,
+        menu: String(item.menu || '').trim(),
+        memo: String(item.memo || '').trim(),
+        tags: Array.isArray(item.tags) ? item.tags.map((t) => String(t).trim()).filter(Boolean) : [],
+        photos: Array.isArray(item.photos) ? item.photos.filter((p) => isSafeImageSrc(p)) : [],
+        createdAt: Number(item.createdAt) || Date.now(),
+        updatedAt: Number(item.updatedAt) || Number(item.createdAt) || Date.now()
+      };
+    });
 }
 
 /**
@@ -357,7 +447,7 @@ export function mergeImportVisits(existingVisits, importedVisits) {
     if (!prev) {
       byId.set(imp.id, imp);
       added += 1;
-    } else if ((imp.updatedAt || 0) >= (prev.updatedAt || 0)) {
+    } else if ((imp.updatedAt || 0) > (prev.updatedAt || 0)) {
       byId.set(imp.id, imp);
       updated += 1;
     }
@@ -391,7 +481,8 @@ export function compressImageFile(file, maxDimension = 1200, quality = 0.8) {
   return new Promise((resolve, reject) => {
     const drawResized = (img, cleanup) => {
       try {
-        let { width, height } = img;
+        let width = img.naturalWidth || img.width;
+        let height = img.naturalHeight || img.height;
         if (width > maxDimension || height > maxDimension) {
           if (width >= height) {
             height = Math.round((height * maxDimension) / width);
@@ -405,6 +496,8 @@ export function compressImageFile(file, maxDimension = 1200, quality = 0.8) {
         canvas.width = Math.max(1, width);
         canvas.height = Math.max(1, height);
         const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         const out = canvas.toDataURL('image/jpeg', quality);
         cleanup?.();
@@ -451,6 +544,12 @@ export function loadSettings() {
 
 export function saveSettings(settings) {
   const merged = { ...DEFAULT_SETTINGS, ...settings };
-  localStorage.setItem(SETTINGS_KEY, JSON.stringify(merged));
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(merged));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
   return merged;
 }

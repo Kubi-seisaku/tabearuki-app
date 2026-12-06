@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mogulog-v8';
+const CACHE_NAME = 'mogulog-v10';
 const ASSETS = [
   './',
   './index.html',
@@ -38,6 +38,7 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/api/')) return;
 
   // Navigation requests: network-first with cache fallback ignoring query params
   if (event.request.mode === 'navigate') {
@@ -50,7 +51,7 @@ self.addEventListener('fetch', (event) => {
           }
           return response;
         })
-        .catch(() => caches.match('./index.html', { ignoreSearch: true }))
+        .catch(() => caches.match('./index.html', { ignoreSearch: true }).then((cached) => cached || Response.error()))
     );
     return;
   }
@@ -67,7 +68,7 @@ self.addEventListener('fetch', (event) => {
           }
           return response;
         })
-        .catch(() => caches.match(event.request, { ignoreSearch: true }))
+        .catch(() => caches.match(event.request, { ignoreSearch: true }).then((cached) => cached || Response.error()))
     );
     return;
   }

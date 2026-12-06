@@ -11,12 +11,15 @@ import {
   removeSampleVisits,
   loadTombstones,
   saveTombstones,
+  clearTombstone,
   validateImportPayload,
   mergeImportVisits,
   buildExportJson,
   compressImageFile,
   loadSettings,
-  saveSettings
+  saveSettings,
+  formatLocalDate,
+  isSafeImageSrc
 } from './db.js';
 import {
   MapController,
@@ -25,6 +28,7 @@ import {
   reverseGeocodeCoords,
   guessCategoryFromPlace,
   buildGoogleMapsUrl,
+  buildShareGoogleMapsUrl,
   buildGoogleMapsDirectionsUrl,
   buildGoogleMapsSearchHelperUrl,
   buildGoogleMapsPlaceUrl,
@@ -42,6 +46,7 @@ import {
   renderInstagramCard,
   downloadShareCard,
   nativeShareCard,
+  nativeSharePhotos,
   copyTextSafely,
   shareBackupJsonFile
 } from './share.js';
@@ -87,6 +92,11 @@ const driveSync = new GoogleDriveSyncClient();
 let deferredInstallPrompt = null;
 let mapController = null;
 let toastTimer = null;
+let mapSearchSeq = 0;
+let editorSearchSeq = 0;
+let igRenderSeq = 0;
+let savingVisit = false;
+let lastParsedGmapsInput = '';
 
 document.addEventListener('DOMContentLoaded', async () => {
   applyTheme(state.settings.theme);
@@ -95,7 +105,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (incomingClientId) {
     state.settings = saveSettings({ ...state.settings, googleClientId: incomingClientId });
     if (window.history?.replaceState) {
-      const cleanUrl = `${window.location.pathname}${window.location.search}`;
+      const cleanParams = new URLSearchParams(window.location.search);
+      cleanParams.delete('gclient');
+      const searchStr = cleanParams.toString();
+      const cleanUrl = `${window.location.pathname}${searchStr ? `?${searchStr}` : ''}`;
       window.history.replaceState(null, '', cleanUrl);
     }
     showToast('同期用GoogleクライアントIDを取り込みました');
@@ -226,6 +239,16 @@ function applyTheme(theme) {
   document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
   const icon = document.getElementById('theme-icon');
   if (icon) icon.textContent = dark ? '☀' : '☾';
+  const themeMeta = document.querySelector('meta[name="theme-color"]');
+  if (themeMeta) themeMeta.setAttribute('content', dark ? '#151311' : '#C84B31');
+}
+
+function syncSelectedMapCardAfterStateChange() {
+  if (state.selectedVisitId && !state.visits.some((v) => v.id === state.selectedVisitId)) {
+    state.selectedVisitId = null;
+    const card = document.getElementById('map-selected-card');
+    if (card) card.hidden = true;
+  }
 }
 
 function populateStaticInputs() {
@@ -263,6 +286,7 @@ function bindEvents() {
     if (!window.confirm('初期サンプル店舗のみを削除しますか？（ご自身で記録したお店は残ります）')) return;
     const res = await removeSampleVisits();
     state.visits = res.visits;
+    syncSelectedMapCardAfterStateChange();
     renderAll();
     showToast(`${res.removedCount}件のサンプル店舗を削除しました`);
     scheduleAutoSync();
@@ -311,6 +335,8 @@ function bindEvents() {
         state.userLocation = await getCurrentPositionPromise();
         showToast('現在地を取得して近い順に並べ替えました');
       } catch (err) {
+        state.sortBy = 'newest';
+        e.target.value = 'newest';
         showToast(err.message);
       }
     }
@@ -335,6 +361,7 @@ function bindEvents() {
     state.visits = await restoreSampleVisits();
     renderAll();
     showToast('サンプルデータを読み込みました');
+    scheduleAutoSync();
   });
 
   // Map actions & Place Search
@@ -465,8 +492,22 @@ function bindEvents() {
       state.userLocation = coords;
       document.getElementById('field-lat').value = coords.lat;
       document.getElementById('field-lng').value = coords.lng;
-      document.getElementById('field-gmaps-url').value = `https://www.google.com/maps/search/?api=1&query=${coords.lat},${coords.lng}`;
+      const urlInput = document.getElementById('field-gmaps-url');
+      const curUrl = urlInput.value.trim();
+      if (!curUrl || /^https:\/\/www\.google\.com\/maps\/search\/\?api=1&query=-?\d+(?:\.\d+)?(?:,|%2C)-?\d+(?:\.\d+)?$/i.test(curUrl)) {
+        urlInput.value = `https://www.google.com/maps/search/?api=1&query=${coords.lat}%2C${coords.lng}`;
+      }
       showToast(`現在地の座標（${coords.lat}, ${coords.lng}）を入力しました`);
+      const areaInput = document.getElementById('field-area');
+      const addrInput = document.getElementById('field-address');
+      if (!areaInput.value.trim() || !addrInput.value.trim()) {
+        reverseGeocodeCoords(coords.lat, coords.lng)
+          .then((rev) => {
+            if (rev.area && !areaInput.value.trim()) areaInput.value = rev.area;
+            if (rev.address && !addrInput.value.trim()) addrInput.value = rev.address;
+          })
+          .catch(() => {});
+      }
     } catch (err) {
       showToast(err.message);
     }
@@ -513,6 +554,8 @@ function bindEvents() {
     }
   });
   document.getElementById('field-gmaps-url').addEventListener('change', () => {
+    const raw = document.getElementById('field-gmaps-url').value.trim();
+    if (!raw || raw === lastParsedGmapsInput) return;
     const lat = document.getElementById('field-lat').value.trim();
     const lng = document.getElementById('field-lng').value.trim();
     if (!lat || !lng) {
@@ -536,6 +579,7 @@ function bindEvents() {
     if (!window.confirm(`「${visit.name}」の記録を削除しますか？`)) return;
     await deleteVisit(visit.id);
     state.visits = await getAllVisits();
+    syncSelectedMapCardAfterStateChange();
     closeModal('modal-detail');
     renderAll();
     showToast('記録を削除しました');
@@ -572,9 +616,11 @@ function bindEvents() {
   document.getElementById('btn-ig-native-share').addEventListener('click', async () => {
     try {
       const canvas = document.getElementById('ig-preview-canvas');
-      await nativeShareCard(canvas, state.igStudio.visit);
+      await nativeShareCard(canvas, state.igStudio.visit, state.settings.defaultHashtags);
     } catch (err) {
-      showToast(err.message);
+      if (err?.name !== 'AbortError') {
+        showToast(err.message);
+      }
     }
   });
 
@@ -672,7 +718,7 @@ function bindEvents() {
   document.getElementById('btn-share-json').addEventListener('click', async () => {
     try {
       const json = buildExportJson(state.visits);
-      const filename = `mogulog-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      const filename = `mogulog-backup-${formatLocalDate()}.json`;
       const res = await shareBackupJsonFile(json, filename);
       showToast(
         res === 'shared'
@@ -692,9 +738,11 @@ function bindEvents() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `mogulog-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `mogulog-backup-${formatLocalDate()}.json`;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
     showToast(`${state.visits.length}件の記録を書き出しました`);
   });
 
@@ -707,6 +755,12 @@ function bindEvents() {
       const imported = validateImportPayload(text);
       const { merged, added, updated } = mergeImportVisits(state.visits, imported);
       await replaceAllVisits(merged);
+      const mergedIds = new Set(merged.map((v) => v.id));
+      for (const imp of imported) {
+        if (mergedIds.has(imp.id)) {
+          clearTombstone(imp.id);
+        }
+      }
       state.visits = await getAllVisits();
       renderAll();
       showToast(`インポート完了（新規 ${added}件 / 更新 ${updated}件）`);
@@ -728,6 +782,7 @@ function bindEvents() {
     const ids = state.visits.map((v) => v.id);
     await clearAllVisits({ markCleared: true, recordTombstonesForIds: ids });
     state.visits = [];
+    syncSelectedMapCardAfterStateChange();
     renderAll();
     showToast('すべての記録を削除しました');
     scheduleAutoSync();
@@ -754,7 +809,11 @@ function bindEvents() {
   document.addEventListener('keydown', (e) => {
     if (e.isComposing) return;
     if (e.key === 'Escape') {
-      ['modal-lightbox', 'modal-ig-studio', 'modal-detail', 'modal-editor'].forEach((id) => closeModal(id));
+      const topModalId = ['modal-lightbox', 'modal-ig-studio', 'modal-editor', 'modal-detail'].find((id) => {
+        const el = document.getElementById(id);
+        return el && !el.hidden;
+      });
+      if (topModalId) closeModal(topModalId);
       return;
     }
 
@@ -886,7 +945,8 @@ function renderTimeline() {
 
   grid.innerHTML = list
     .map((v) => {
-      const cover = v.photos?.[0];
+      const rawCover = v.photos?.[0];
+      const cover = isSafeImageSrc(rawCover) ? escapeHtml(rawCover.trim()) : '';
       const sample = isSampleVisit(v);
       const dist =
         state.userLocation && isValidLatLng(v.lat, v.lng)
@@ -925,7 +985,7 @@ function renderTimeline() {
           }
           <div class="card-actions">
             <div class="card-action-group">
-              <a class="btn btn-secondary btn-xs" href="${buildGoogleMapsUrl(v)}" target="_blank" rel="noopener noreferrer">Googleマップ</a>
+              <a class="btn btn-secondary btn-xs" href="${escapeHtml(buildGoogleMapsUrl(v))}" target="_blank" rel="noopener noreferrer">Googleマップ</a>
               <button type="button" class="btn btn-secondary btn-xs" data-action="open-map-pin">ピン</button>
             </div>
             <button type="button" class="btn btn-primary btn-xs" data-action="open-detail">詳細 / SNS共有</button>
@@ -946,8 +1006,15 @@ function renderTimeline() {
     });
     card.querySelector('[data-action="open-map-pin"]')?.addEventListener('click', () => {
       state.selectedVisitId = visit.id;
+      state.mapSearch.tab = 'visits';
+      state.mapSearch.selectedId = null;
       switchView('map');
-      mapController.focusVisit(visit);
+      renderMapView();
+      if (isValidLatLng(visit.lat, visit.lng)) {
+        mapController.focusVisit(visit);
+      } else {
+        showToast('座標が未登録のため、Googleマップリンクをご利用ください');
+      }
       renderMapFloatingCard(visit);
       highlightMapListItem(visit.id);
     });
@@ -1054,7 +1121,7 @@ function renderMapView() {
             <div class="search-result-actions">
               <button type="button" class="btn btn-primary btn-xs" data-action="record-place">＋ 記録する</button>
               <a class="btn btn-secondary btn-xs" href="${escapeHtml(place.googleMapsUrl)}" target="_blank" rel="noopener noreferrer">Googleマップ</a>
-              <a class="btn btn-secondary btn-xs" href="${buildGoogleMapsDirectionsUrl(place)}" target="_blank" rel="noopener noreferrer">徒歩ルート</a>
+              <a class="btn btn-secondary btn-xs" href="${escapeHtml(buildGoogleMapsDirectionsUrl(place))}" target="_blank" rel="noopener noreferrer">徒歩ルート</a>
             </div>
           </div>
           `;
@@ -1094,11 +1161,12 @@ function renderMapView() {
     .map((v) => {
       const hasPin = isValidLatLng(v.lat, v.lng);
       const sample = isSampleVisit(v);
+      const safeThumb = isSafeImageSrc(v.photos?.[0]) ? escapeHtml(v.photos[0].trim()) : '';
       return `
       <button type="button" class="map-list-item ${v.id === state.selectedVisitId ? 'is-selected' : ''}" data-id="${escapeHtml(v.id)}">
         ${
-          v.photos?.[0]
-            ? `<img src="${v.photos[0]}" alt="" />`
+          safeThumb
+            ? `<img src="${safeThumb}" alt="" />`
             : `<div style="width:52px;height:52px;border-radius:8px;background:var(--surface-subtle);display:flex;align-items:center;justify-content:center;flex-shrink:0;">🍽</div>`
         }
         <div class="map-list-meta">
@@ -1135,6 +1203,7 @@ function renderMapView() {
 
 async function runMapPlaceSearch({ query = '', location = null, mode = 'text' } = {}) {
   ensureMapInitialized();
+  const seq = ++mapSearchSeq;
   state.mapSearch.loading = true;
   state.mapSearch.tab = 'search';
   state.mapSearch.lastQuery = String(query || '').trim();
@@ -1146,8 +1215,10 @@ async function runMapPlaceSearch({ query = '', location = null, mode = 'text' } 
 
     if (effectiveQuery) {
       const resolved = await resolveGoogleMapsLink(effectiveQuery);
+      if (seq !== mapSearchSeq) return;
       if (isValidLatLng(resolved.lat, resolved.lng)) {
         const rev = await reverseGeocodeCoords(resolved.lat, resolved.lng);
+        if (seq !== mapSearchSeq) return;
         const name = resolved.placeName || resolved.query || 'Googleマップの場所';
         const place = {
           id: `url-${resolved.lat}-${resolved.lng}`,
@@ -1196,6 +1267,8 @@ async function runMapPlaceSearch({ query = '', location = null, mode = 'text' } 
       apiKey: state.settings.googleMapsApiKey,
       mode
     });
+    if (seq !== mapSearchSeq) return;
+
     state.mapSearch.results = res.results;
     state.mapSearch.engine = res.engine;
     state.mapSearch.selectedId = res.results[0]?.id || null;
@@ -1215,6 +1288,7 @@ async function runMapPlaceSearch({ query = '', location = null, mode = 'text' } 
       showToast('該当するお店が見つかりませんでした。「＋ この店名で記録を作成」もご利用いただけます');
     }
   } catch (err) {
+    if (seq !== mapSearchSeq) return;
     state.mapSearch.loading = false;
     renderMapView();
     showToast(`検索エラー: ${err.message}`);
@@ -1233,15 +1307,16 @@ function renderMapFloatingCard(visit) {
     card.hidden = true;
     return;
   }
+  const safeThumb = isSafeImageSrc(visit.photos?.[0]) ? escapeHtml(visit.photos[0].trim()) : '';
   card.hidden = false;
   card.innerHTML = `
-    ${visit.photos?.[0] ? `<img src="${visit.photos[0]}" alt="${escapeHtml(visit.name)}" />` : ''}
+    ${safeThumb ? `<img src="${safeThumb}" alt="${escapeHtml(visit.name)}" />` : ''}
     <div class="map-floating-info">
       <h3>${escapeHtml(visit.name)}</h3>
       <p>${formatStars(visit.rating)} ・ ${escapeHtml(visit.area || visit.address || '')}</p>
       <div class="map-floating-btns">
         <button type="button" class="btn btn-primary btn-xs" id="mf-detail">詳細・SNS共有</button>
-        <a class="btn btn-secondary btn-xs" href="${buildGoogleMapsDirectionsUrl(visit)}" target="_blank" rel="noopener noreferrer">経路案内</a>
+        <a class="btn btn-secondary btn-xs" href="${escapeHtml(buildGoogleMapsDirectionsUrl(visit))}" target="_blank" rel="noopener noreferrer">経路案内</a>
         <button type="button" class="btn btn-ghost btn-xs" id="mf-close">✕</button>
       </div>
     </div>
@@ -1268,7 +1343,7 @@ function renderMapSearchFloatingCard(place) {
       <div class="map-floating-btns">
         <button type="button" class="btn btn-primary btn-xs" id="mf-record-place">＋ 食べ歩きを記録</button>
         <a class="btn btn-secondary btn-xs" href="${escapeHtml(place.googleMapsUrl)}" target="_blank" rel="noopener noreferrer">Googleマップ</a>
-        <a class="btn btn-secondary btn-xs" href="${buildGoogleMapsDirectionsUrl(place)}" target="_blank" rel="noopener noreferrer">経路案内</a>
+        <a class="btn btn-secondary btn-xs" href="${escapeHtml(buildGoogleMapsDirectionsUrl(place))}" target="_blank" rel="noopener noreferrer">経路案内</a>
         <button type="button" class="btn btn-ghost btn-xs" id="mf-search-close">✕</button>
       </div>
     </div>
@@ -1356,6 +1431,7 @@ function applyPickedPlaceToEditor(picked) {
     document.getElementById('field-lng').value = picked.lng;
   }
   document.getElementById('field-gmaps-url').value = picked.googleMapsUrl || '';
+  lastParsedGmapsInput = picked.googleMapsUrl || '';
   document.getElementById('field-place-id').value = picked.placeId || '';
   if (CATEGORIES.includes(picked.categoryGuess)) {
     document.getElementById('field-category').value = picked.categoryGuess;
@@ -1374,10 +1450,10 @@ function openEditorModal(visit = null) {
   document.getElementById('editor-title').textContent = isEdit ? '記録を編集する' : '新しいお店を記録する';
   document.getElementById('edit-id').value = visit?.id || '';
   document.getElementById('field-name').value = visit?.name || '';
-  document.getElementById('field-category').value = visit?.category || CATEGORIES[0];
-  document.getElementById('field-date').value = visit?.visitDate || new Date().toISOString().slice(0, 10);
+  document.getElementById('field-category').value = CATEGORIES.includes(visit?.category) ? visit.category : CATEGORIES[0];
+  document.getElementById('field-date').value = visit?.visitDate || formatLocalDate();
   document.getElementById('field-area').value = visit?.area || '';
-  document.getElementById('field-price').value = visit?.price || '';
+  document.getElementById('field-price').value = visit?.price != null && visit?.price !== '' ? visit.price : '';
   document.getElementById('field-place-id').value = visit?.placeId || '';
   document.getElementById('field-editor-place-search').value = '';
   const resultsEl = document.getElementById('editor-place-results');
@@ -1385,6 +1461,7 @@ function openEditorModal(visit = null) {
   resultsEl.innerHTML = '';
   setGmapsParseStatus({ message: '' });
   document.getElementById('field-gmaps-url').value = visit?.googleMapsUrl || '';
+  lastParsedGmapsInput = '';
   document.getElementById('field-address').value = visit?.address || '';
   document.getElementById('field-lat').value = isValidLatLng(visit?.lat, visit?.lng) ? visit.lat : '';
   document.getElementById('field-lng').value = isValidLatLng(visit?.lat, visit?.lng) ? visit.lng : '';
@@ -1392,7 +1469,7 @@ function openEditorModal(visit = null) {
   document.getElementById('field-memo').value = visit?.memo || '';
   document.getElementById('field-tags').value = (visit?.tags || []).join(', ');
 
-  state.editorPhotos = [...(visit?.photos || [])];
+  state.editorPhotos = (visit?.photos || []).filter((p) => isSafeImageSrc(p));
   renderEditorPhotoThumbs();
   setEditorRating(visit?.rating || 5);
   openModal('modal-editor');
@@ -1422,6 +1499,7 @@ async function runEditorPlaceSearch({ overrideQuery = '', autoPickSingle = false
     }
   }
 
+  const seq = ++editorSearchSeq;
   resultsEl.hidden = false;
   resultsEl.innerHTML = `<div style="padding:8px;font-size:0.8rem;color:var(--muted);">🔍 「${escapeHtml(query)}」を検索中...</div>`;
 
@@ -1432,6 +1510,8 @@ async function runEditorPlaceSearch({ overrideQuery = '', autoPickSingle = false
       apiKey: state.settings.googleMapsApiKey,
       mode: 'text'
     });
+    if (seq !== editorSearchSeq) return;
+
     if (!res.results.length) {
       resultsEl.innerHTML = `
         <div class="editor-place-empty">
@@ -1481,6 +1561,7 @@ async function runEditorPlaceSearch({ overrideQuery = '', autoPickSingle = false
       });
     });
   } catch (err) {
+    if (seq !== editorSearchSeq) return;
     resultsEl.innerHTML = `<div style="padding:8px;font-size:0.8rem;color:var(--accent);">検索エラー: ${escapeHtml(err.message)}</div>`;
   }
 }
@@ -1513,15 +1594,16 @@ async function handlePhotoFiles(fileList) {
 function renderEditorPhotoThumbs() {
   const wrap = document.getElementById('photo-preview-list');
   wrap.innerHTML = state.editorPhotos
-    .map(
-      (src, idx) => `
+    .map((src, idx) => {
+      const safeSrc = isSafeImageSrc(src) ? escapeHtml(src.trim()) : '';
+      return `
       <div class="photo-thumb-item ${idx === 0 ? 'is-cover' : ''}" data-idx="${idx}" title="クリックで表紙に設定">
-        <img src="${src}" alt="写真プレビュー ${idx + 1}" />
+        ${safeSrc ? `<img src="${safeSrc}" alt="写真プレビュー ${idx + 1}" />` : ''}
         ${idx === 0 ? `<span class="photo-cover-tag">表紙</span>` : ''}
         <button type="button" class="photo-remove-btn" data-remove="${idx}" aria-label="写真を削除">✕</button>
       </div>
-    `
-    )
+    `;
+    })
     .join('');
 
   wrap.querySelectorAll('.photo-thumb-item').forEach((el) => {
@@ -1546,17 +1628,19 @@ async function applyParsedGoogleMapsUrl({ silentEmpty = false } = {}) {
   const urlInput = document.getElementById('field-gmaps-url');
   const raw = urlInput.value.trim();
   if (!raw) {
+    lastParsedGmapsInput = '';
     if (!silentEmpty) setGmapsParseStatus({ message: '' });
     return;
   }
 
+  lastParsedGmapsInput = raw;
   setGmapsParseStatus({ kind: 'warn', message: '⏳ Googleマップ情報を解析しています...' });
   const parsed = await resolveGoogleMapsLink(raw);
 
-  if (parsed.resolvedUrl && parsed.resolvedUrl !== raw && !parsed.sharedText) {
-    urlInput.value = parsed.resolvedUrl;
-  } else if (parsed.url && parsed.sharedText && !isValidLatLng(parsed.lat, parsed.lng)) {
-    urlInput.value = parsed.url;
+  const normalizedUrl = parsed.resolvedUrl || parsed.url;
+  if (normalizedUrl && normalizedUrl !== raw) {
+    urlInput.value = normalizedUrl;
+    lastParsedGmapsInput = normalizedUrl;
   }
 
   const nameInput = document.getElementById('field-name');
@@ -1667,63 +1751,87 @@ async function applyParsedGoogleMapsUrl({ silentEmpty = false } = {}) {
 
 async function handleSaveVisit(e) {
   e.preventDefault();
-  const id = document.getElementById('edit-id').value.trim();
-  const existing = id ? state.visits.find((v) => v.id === id) : null;
-  let gmapsUrl = document.getElementById('field-gmaps-url').value.trim();
-  let placeId = document.getElementById('field-place-id').value.trim();
-  const latRaw = document.getElementById('field-lat').value.trim();
-  const lngRaw = document.getElementById('field-lng').value.trim();
-  let lat = latRaw !== '' ? Number(latRaw) : null;
-  let lng = lngRaw !== '' ? Number(lngRaw) : null;
-
-  if (!isValidLatLng(lat, lng) && gmapsUrl) {
-    const parsed = parseGoogleMapsInput(gmapsUrl);
-    if (isValidLatLng(parsed.lat, parsed.lng)) {
-      lat = parsed.lat;
-      lng = parsed.lng;
-    }
-    if (parsed.placeId && !placeId) {
-      placeId = parsed.placeId;
-    }
-    if (parsed.url) {
-      gmapsUrl = parsed.url;
-    }
+  if (savingVisit) return;
+  const name = document.getElementById('field-name').value.trim();
+  if (!name) {
+    showToast('店名を入力してください');
+    document.getElementById('field-name').focus();
+    return;
   }
 
-  const payload = {
-    ...(existing || {}),
-    id: id || undefined,
-    name: document.getElementById('field-name').value.trim(),
-    category: document.getElementById('field-category').value,
-    visitDate: document.getElementById('field-date').value,
-    area: document.getElementById('field-area').value.trim(),
-    price: document.getElementById('field-price').value ? Number(document.getElementById('field-price').value) : null,
-    placeId,
-    googleMapsUrl: gmapsUrl,
-    address: document.getElementById('field-address').value.trim(),
-    lat: isValidLatLng(lat, lng) ? lat : null,
-    lng: isValidLatLng(lat, lng) ? lng : null,
-    rating: state.editorRating,
-    menu: document.getElementById('field-menu').value.trim(),
-    memo: document.getElementById('field-memo').value.trim(),
-    tags: parseTagString(document.getElementById('field-tags').value),
-    photos: [...state.editorPhotos]
-  };
+  savingVisit = true;
+  const saveBtn = document.getElementById('btn-save-visit');
+  if (saveBtn) saveBtn.disabled = true;
 
-  const saved = await saveVisit(payload);
-  state.visits = await getAllVisits();
-  state.selectedVisitId = saved.id;
-  if (state.activeView === 'map' && state.mapSearch.tab === 'search') {
-    state.mapSearch.tab = 'visits';
+  try {
+    const id = document.getElementById('edit-id').value.trim();
+    const existing = id ? state.visits.find((v) => v.id === id) : null;
+    let gmapsUrl = document.getElementById('field-gmaps-url').value.trim();
+    let placeId = document.getElementById('field-place-id').value.trim();
+    const latRaw = document.getElementById('field-lat').value.trim();
+    const lngRaw = document.getElementById('field-lng').value.trim();
+    let lat = latRaw !== '' ? Number(latRaw) : null;
+    let lng = lngRaw !== '' ? Number(lngRaw) : null;
+
+    if (gmapsUrl) {
+      const parsed = parseGoogleMapsInput(gmapsUrl);
+      if (!isValidLatLng(lat, lng) && isValidLatLng(parsed.lat, parsed.lng)) {
+        lat = parsed.lat;
+        lng = parsed.lng;
+      }
+      if (parsed.placeId && !placeId) {
+        placeId = parsed.placeId;
+      }
+      gmapsUrl = parsed.url || (/^https?:\/\//i.test(gmapsUrl) ? gmapsUrl : '');
+    }
+
+    const priceRaw = document.getElementById('field-price').value.trim();
+    const priceNum = priceRaw !== '' ? Number(priceRaw) : NaN;
+    const price = Number.isFinite(priceNum) && priceNum >= 0 ? priceNum : null;
+
+    const payload = {
+      ...(existing || {}),
+      id: id || undefined,
+      name,
+      category: document.getElementById('field-category').value,
+      visitDate: document.getElementById('field-date').value,
+      area: document.getElementById('field-area').value.trim(),
+      price,
+      placeId,
+      googleMapsUrl: gmapsUrl,
+      address: document.getElementById('field-address').value.trim(),
+      lat: isValidLatLng(lat, lng) ? lat : null,
+      lng: isValidLatLng(lat, lng) ? lng : null,
+      rating: state.editorRating,
+      menu: document.getElementById('field-menu').value.trim(),
+      memo: document.getElementById('field-memo').value.trim(),
+      tags: parseTagString(document.getElementById('field-tags').value),
+      photos: [...state.editorPhotos]
+    };
+
+    const saved = await saveVisit(payload);
+    state.visits = await getAllVisits();
+    state.selectedVisitId = saved.id;
+    if (state.activeView === 'map' && state.mapSearch.tab === 'search') {
+      state.mapSearch.tab = 'visits';
+    }
+    closeModal('modal-editor');
+    renderAll();
+    if (state.activeView === 'map') {
+      if (isValidLatLng(saved.lat, saved.lng)) {
+        mapController?.focusVisit(saved);
+        renderMapFloatingCard(saved);
+      } else {
+        const card = document.getElementById('map-selected-card');
+        if (card) card.hidden = true;
+      }
+    }
+    showToast(`「${saved.name}」を記録しました！`);
+    scheduleAutoSync();
+  } finally {
+    savingVisit = false;
+    if (saveBtn) saveBtn.disabled = false;
   }
-  closeModal('modal-editor');
-  renderAll();
-  if (state.activeView === 'map' && isValidLatLng(saved.lat, saved.lng)) {
-    mapController?.focusVisit(saved);
-    renderMapFloatingCard(saved);
-  }
-  showToast(`「${saved.name}」を記録しました！`);
-  scheduleAutoSync();
 }
 
 // ---------- Detail Modal & SNS Sharing ----------
@@ -1732,13 +1840,15 @@ function openDetailModal(visit) {
   document.getElementById('detail-title').textContent = visit.name;
   const embedUrl = buildGoogleMapsEmbedUrl(visit, state.settings.googleMapsApiKey);
   const shareText = buildShareText(visit, state.settings.defaultHashtags);
+  const safePhotos = (visit.photos || []).filter((p) => isSafeImageSrc(p));
+  const hasPrice = visit.price != null && visit.price !== '' && Number.isFinite(Number(visit.price));
 
   const body = document.getElementById('detail-body');
   body.innerHTML = `
     ${
-      visit.photos?.length
-        ? `<div class="detail-gallery">${visit.photos
-            .map((p, i) => `<img src="${p}" alt="${escapeHtml(visit.name)} 写真${i + 1}" data-zoom-idx="${i}" />`)
+      safePhotos.length
+        ? `<div class="detail-gallery">${safePhotos
+            .map((p, i) => `<img src="${escapeHtml(p.trim())}" alt="${escapeHtml(visit.name)} 写真${i + 1}" data-zoom-idx="${i}" />`)
             .join('')}</div>`
         : ''
     }
@@ -1753,12 +1863,12 @@ function openDetailModal(visit) {
       <h3>${escapeHtml(visit.name)}</h3>
       <div class="detail-badges">
         <span class="card-stars">${formatStars(visit.rating)} (${visit.rating}/5)</span>
-        ${visit.price ? `<span class="mini-tag">💴 ¥${Number(visit.price).toLocaleString()}</span>` : ''}
+        ${hasPrice ? `<span class="mini-tag">💴 ¥${Number(visit.price).toLocaleString()}</span>` : ''}
       </div>
     </div>
 
     ${
-      visit.menu || visit.memo
+      visit.menu || visit.memo || visit.tags?.length
         ? `<div class="detail-section-card">
             ${visit.menu ? `<div><strong>食べたメニュー：</strong>${escapeHtml(visit.menu)}</div>` : ''}
             ${visit.memo ? `<p style="margin:0;white-space:pre-line;">${escapeHtml(visit.memo)}</p>` : ''}
@@ -1780,44 +1890,116 @@ function openDetailModal(visit) {
           : ''
       }
       <div class="sns-btn-row">
-        <a class="btn btn-primary btn-sm" href="${buildGoogleMapsUrl(visit)}" target="_blank" rel="noopener noreferrer">Googleマップで開く</a>
-        <a class="btn btn-secondary btn-sm" href="${buildGoogleMapsDirectionsUrl(visit)}" target="_blank" rel="noopener noreferrer">徒歩ルート案内</a>
+        <a class="btn btn-primary btn-sm" href="${escapeHtml(buildGoogleMapsUrl(visit))}" target="_blank" rel="noopener noreferrer">Googleマップで開く</a>
+        <a class="btn btn-secondary btn-sm" href="${escapeHtml(buildGoogleMapsDirectionsUrl(visit))}" target="_blank" rel="noopener noreferrer">徒歩ルート案内</a>
         <button type="button" class="btn btn-secondary btn-sm" id="btn-detail-show-map">アプリ内マップで表示</button>
       </div>
-      ${embedUrl ? `<iframe class="gmaps-embed-frame" loading="lazy" allowfullscreen src="${embedUrl}" title="Googleマッププレビュー"></iframe>` : ''}
+      ${embedUrl ? `<iframe class="gmaps-embed-frame" loading="lazy" allowfullscreen src="${escapeHtml(embedUrl)}" title="Googleマッププレビュー"></iframe>` : ''}
     </div>
 
     <div class="detail-section-card">
       <h4>📣 SNSで食べ歩き記録を共有する</h4>
-      <textarea id="detail-share-textarea" class="share-text-preview" rows="4">${escapeHtml(shareText)}</textarea>
+      <div class="share-options-row">
+        <label class="check-row">
+          <input type="checkbox" id="detail-share-include-map" checked />
+          <span>📍 GoogleマップURLを含める</span>
+        </label>
+      </div>
+      <textarea id="detail-share-textarea" class="share-text-preview" rows="5">${escapeHtml(shareText)}</textarea>
       <div class="sns-btn-row">
+        ${
+          safePhotos.length
+            ? `<button type="button" class="btn btn-primary btn-sm" id="btn-share-photos">📸 写真付きで共有（${Math.min(safePhotos.length, 4)}枚）</button>`
+            : ''
+        }
         <button type="button" class="btn btn-x btn-sm" id="btn-share-x">𝕏 (Twitter) で投稿</button>
         <button type="button" class="btn btn-line btn-sm" id="btn-share-line">LINE で送る</button>
         <button type="button" class="btn btn-ig btn-sm" id="btn-share-ig">Instagram用カード作成</button>
         <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-share">テキストコピー</button>
       </div>
+      ${
+        safePhotos.length
+          ? `<p class="share-hint">💡 写真をそのまま載せる場合は「📸 写真付きで共有」（最大4枚・X/LINE対応）が便利です。下の「𝕏 で投稿」は仕様上テキストのみ送信され、Xでマップのリンクカード表示中は画像を追加できないため、後から写真を付けたいときは上のマップURLチェックを外すかX側でカード右上の×を閉じてください。</p>`
+          : ''
+      }
     </div>
   `;
 
   body.querySelectorAll('[data-zoom-idx]').forEach((img) => {
     img.addEventListener('click', () => {
-      openLightbox(visit.photos || [], Number(img.dataset.zoomIdx) || 0);
+      openLightbox(safePhotos, Number(img.dataset.zoomIdx) || 0);
     });
   });
 
   document.getElementById('btn-detail-show-map').addEventListener('click', () => {
     closeModal('modal-detail');
+    state.selectedVisitId = visit.id;
+    state.mapSearch.tab = 'visits';
+    state.mapSearch.selectedId = null;
     switchView('map');
+    renderMapView();
     if (isValidLatLng(visit.lat, visit.lng)) {
       mapController.focusVisit(visit);
-      renderMapFloatingCard(visit);
-      highlightMapListItem(visit.id);
     } else {
       showToast('座標が未登録のため、Googleマップリンクをご利用ください');
     }
+    renderMapFloatingCard(visit);
+    highlightMapListItem(visit.id);
   });
 
-  const getEditedText = () => document.getElementById('detail-share-textarea').value;
+  const shareTextarea = document.getElementById('detail-share-textarea');
+  const includeMapToggle = document.getElementById('detail-share-include-map');
+  let lastAutoShareText = shareText;
+  includeMapToggle?.addEventListener('change', () => {
+    const includeMapUrl = includeMapToggle.checked;
+    const nextAuto = buildShareText(visit, state.settings.defaultHashtags, { includeMapUrl });
+    const currentVal = shareTextarea.value;
+    if (currentVal.trim() === lastAutoShareText.trim()) {
+      shareTextarea.value = nextAuto;
+    } else {
+      const mapUrl = buildShareGoogleMapsUrl(visit);
+      if (!includeMapUrl) {
+        shareTextarea.value = currentVal
+          .split('\n')
+          .filter((line) => !line.trim().startsWith('📍 '))
+          .join('\n')
+          .replace(/\n{3,}/g, '\n\n')
+          .trim();
+      } else if (mapUrl && !currentVal.includes(mapUrl)) {
+        const lines = currentVal.split('\n');
+        const lastLine = lines[lines.length - 1] || '';
+        if (lastLine.trim().startsWith('#')) {
+          lines.splice(lines.length - 1, 0, `📍 ${mapUrl}`);
+        } else {
+          lines.push(`📍 ${mapUrl}`);
+        }
+        shareTextarea.value = lines.join('\n').trim();
+      }
+    }
+    lastAutoShareText = nextAuto;
+  });
+
+  const getEditedText = () => shareTextarea.value;
+  document.getElementById('btn-share-photos')?.addEventListener('click', async () => {
+    const btn = document.getElementById('btn-share-photos');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await nativeSharePhotos(visit, getEditedText(), { maxPhotos: 4, copyText: true });
+      if (res.mode === 'shared') {
+        showToast(`写真${res.fileCount}枚を共有しました${res.copied ? '（本文もコピー済み）' : ''}`);
+      } else {
+        showToast(
+          `写真${res.fileCount}枚を保存しました${res.copied ? '（本文もコピー済み）' : ''}。SNSの投稿画面から添付してください`
+        );
+      }
+    } catch (err) {
+      if (err?.name !== 'AbortError') {
+        showToast(err?.message || '写真の共有に失敗しました');
+      }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
   document.getElementById('btn-share-x').addEventListener('click', () => {
     window.open(buildXShareUrl(getEditedText()), '_blank', 'noopener,noreferrer');
   });
@@ -1841,13 +2023,23 @@ function openInstagramStudio(visit) {
   redrawInstagramStudio();
 }
 
-function redrawInstagramStudio() {
+async function redrawInstagramStudio() {
   if (!state.igStudio.visit) return;
-  const canvas = document.getElementById('ig-preview-canvas');
-  renderInstagramCard(canvas, state.igStudio.visit, {
-    template: state.igStudio.template,
-    aspect: state.igStudio.aspect
-  });
+  const seq = ++igRenderSeq;
+  const previewCanvas = document.getElementById('ig-preview-canvas');
+  const offscreen = document.createElement('canvas');
+  try {
+    await renderInstagramCard(offscreen, state.igStudio.visit, {
+      template: state.igStudio.template,
+      aspect: state.igStudio.aspect
+    });
+    if (seq !== igRenderSeq) return;
+    previewCanvas.width = offscreen.width;
+    previewCanvas.height = offscreen.height;
+    previewCanvas.getContext('2d').drawImage(offscreen, 0, 0);
+  } catch {
+    if (seq === igRenderSeq) showToast('プレビュー画像の描画に失敗しました');
+  }
 }
 
 // ---------- Cloud Sync ----------
@@ -1917,6 +2109,7 @@ async function runCloudSync({ interactive = true, quiet = false } = {}) {
     if (result.changedLocal) {
       await replaceAllVisits(result.visits);
       state.visits = await getAllVisits();
+      syncSelectedMapCardAfterStateChange();
       renderAll();
     }
     saveTombstones(result.tombstones);
@@ -1948,8 +2141,10 @@ async function runCloudSync({ interactive = true, quiet = false } = {}) {
 
 // ---------- Lightbox & Helpers ----------
 function openLightbox(photos, index = 0) {
-  state.lightbox.photos = photos;
-  state.lightbox.index = Math.max(0, Math.min(index, photos.length - 1));
+  const safePhotos = (photos || []).filter((p) => isSafeImageSrc(p)).map((p) => p.trim());
+  if (!safePhotos.length) return;
+  state.lightbox.photos = safePhotos;
+  state.lightbox.index = Math.max(0, Math.min(index, safePhotos.length - 1));
   updateLightboxView();
   openModal('modal-lightbox');
 }

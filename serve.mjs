@@ -17,9 +17,22 @@ const MIME = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.avif': 'image/avif',
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon'
 };
+
+function decodeBasicHtmlEntities(str) {
+  return String(str || '')
+    .replaceAll('&amp;', '&')
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&quot;', '"')
+    .replaceAll('&#39;', "'")
+    .replaceAll('&#x27;', "'");
+}
 
 function getLanUrls(port) {
   const urls = [];
@@ -39,7 +52,14 @@ const ALLOWED_SHORT_HOSTS = new Set(['maps.app.goo.gl', 'goo.gl', 'g.co']);
 const server = http.createServer(async (req, res) => {
   try {
     const reqUrl = new URL(req.url || '/', `http://localhost:${PORT}`);
-    let relPath = decodeURIComponent(reqUrl.pathname);
+    let relPath;
+    try {
+      relPath = decodeURIComponent(reqUrl.pathname);
+    } catch {
+      res.writeHead(400);
+      res.end('Bad Request');
+      return;
+    }
 
     if (relPath === '/api/resolve-maps-url') {
       const targetRaw = reqUrl.searchParams.get('url') || '';
@@ -77,7 +97,9 @@ const server = http.createServer(async (req, res) => {
             html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:title["']/i) ||
             html.match(/<title>([^<]+)<\/title>/i);
           if (ogMatch?.[1]) {
-            title = ogMatch[1].replace(/\s*[-·|]\s*Google\s*(?:マップ|Maps).*$/i, '').trim();
+            title = decodeBasicHtmlEntities(ogMatch[1])
+              .replace(/\s*[-·|]\s*Google\s*(?:マップ|Maps).*$/i, '')
+              .trim();
           }
         }
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -94,7 +116,7 @@ const server = http.createServer(async (req, res) => {
     if (relPath === '/') relPath = '/index.html';
 
     const filePath = path.resolve(ROOT, `.${relPath}`);
-    if (!filePath.startsWith(ROOT)) {
+    if (filePath !== ROOT && !filePath.startsWith(ROOT + path.sep)) {
       res.writeHead(403);
       res.end('Forbidden');
       return;

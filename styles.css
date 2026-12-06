@@ -1223,6 +1223,7 @@ button, input, select, textarea {
 }
 
 .field > span,
+.field > label > span,
 .section-label {
   font-size: 0.82rem;
   font-weight: 700;
@@ -1410,6 +1411,16 @@ button, input, select, textarea {
   gap: 8px;
 }
 
+.url-parse-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.url-parse-row .btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .tag-suggestions {
   display: flex;
   flex-wrap: wrap;
@@ -1531,6 +1542,25 @@ button, input, select, textarea {
   padding: 10px;
   font-size: 0.84rem;
   resize: vertical;
+}
+
+.share-options-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.share-options-row .check-row {
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.share-hint {
+  margin: 2px 0 0;
+  font-size: 0.76rem;
+  line-height: 1.5;
+  color: var(--muted);
 }
 
 .gmaps-embed-frame {

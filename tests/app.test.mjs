@@ -8,6 +8,7 @@ import {
   searchPlaces,
   reverseGeocodeCoords,
   buildGoogleMapsUrl,
+  buildShareGoogleMapsUrl,
   buildGoogleMapsDirectionsUrl,
   buildGoogleMapsPlaceUrl,
   buildGoogleMapsEmbedUrl,
@@ -22,11 +23,15 @@ import {
   formatStars,
   buildShareText,
   buildXShareUrl,
-  buildLineShareUrl
+  buildLineShareUrl,
+  photoSrcToFile,
+  nativeSharePhotos
 } from '../js/share.js';
 import {
   SAMPLE_VISITS,
   isSampleVisit,
+  formatLocalDate,
+  isSafeImageSrc,
   validateImportPayload,
   mergeImportVisits,
   buildExportJson
@@ -353,5 +358,358 @@ test('index.html allows arbitrary decimal precision for lat/lng and 1-yen increm
   assert.doesNotMatch(lngTag, /step="0\.000001"/);
   assert.match(priceTag, /step="1"/);
   assert.doesNotMatch(priceTag, /step="50"/);
+});
+
+test('buildShareGoogleMapsUrl keeps share URLs compact ASCII and avoids LINE/SNS truncation', () => {
+  const longPlaceUrl =
+    'https://www.google.com/maps/place/%E3%80%92699-1701+%E5%B3%B6%E6%A0%B9%E7%9C%8C%E4%BB%81%E5%A4%9A%E9%83%A1%E5%A5%A5%E5%87%BA%E9%9B%B2%E7%94%BA%E4%BA%80%E5%B5%A92268-2+%E5%91%B3%E5%87%A6+%E7%8E%89%E5%B3%B0/@35.2158508,133.0668652,16z/data=!4m6!3m5!1s0x3557a123456789ab:0xabcdef1234567890!8m2!3d35.2158508!4d133.0668652';
+
+  const withCoords = buildShareGoogleMapsUrl({
+    name: '味処 玉峰',
+    area: '島根県・奥出雲町',
+    lat: 35.2158508,
+    lng: 133.0668652,
+    googleMapsUrl: longPlaceUrl
+  });
+  assert.equal(withCoords, 'https://maps.google.com/?q=35.215851,133.066865');
+  assert.match(withCoords, /^[\x21-\x7e]+$/);
+  assert.ok(withCoords.length <= 50);
+
+  const parsedFromUrlOnly = buildShareGoogleMapsUrl({
+    name: '味処 玉峰',
+    area: '島根県・奥出雲町',
+    lat: null,
+    lng: null,
+    googleMapsUrl: longPlaceUrl
+  });
+  assert.equal(parsedFromUrlOnly, 'https://maps.google.com/?q=35.215851,133.066865');
+  assert.match(parsedFromUrlOnly, /^[\x21-\x7e]+$/);
+
+  const shortGooGl = buildShareGoogleMapsUrl({
+    name: '味処 玉峰',
+    lat: 35.2158508,
+    lng: 133.0668652,
+    googleMapsUrl: 'https://maps.app.goo.gl/AbCdEf12345'
+  });
+  assert.equal(shortGooGl, 'https://maps.app.goo.gl/AbCdEf12345');
+
+  const cidUrl = buildShareGoogleMapsUrl({
+    name: '味処 玉峰',
+    googleMapsUrl: 'https://maps.google.com/?cid=12345678901234567890&hl=ja'
+  });
+  assert.match(cidUrl, /^https:\/\/maps\.google\.com\/\?cid=12345678901234567890$/);
+  assert.ok(cidUrl.length <= 100);
+
+  const withPlaceId = buildShareGoogleMapsUrl({
+    name: 'とても長い日本語の飲食店名テスト店舗本店',
+    lat: 35.2158508,
+    lng: 133.0668652,
+    placeId: 'ChIJN1t_tDeuEmsRUsoyG83frY4'
+  });
+  assert.equal(withPlaceId, 'https://maps.google.com/?q=35.215851,133.066865');
+  assert.ok(withPlaceId.length <= 50);
+
+  const longNameWithCoords = buildShareGoogleMapsUrl({
+    name: 'とても長い日本語の店舗名テスト本店・奥出雲別館スペシャルレストラン',
+    area: '島根県・奥出雲町',
+    lat: 35.2158508,
+    lng: 133.0668652
+  });
+  assert.equal(longNameWithCoords, 'https://maps.google.com/?q=35.215851,133.066865');
+
+  const noCoordsLongName = buildShareGoogleMapsUrl({
+    name: 'とても長い日本語の店舗名テスト本店・奥出雲別館スペシャルレストラン極上蕎麦処',
+    area: '島根県仁多郡奥出雲町亀嵩2268-2',
+    lat: null,
+    lng: null
+  });
+  assert.ok(noCoordsLongName.length > 0 && noCoordsLongName.length <= 120);
+  assert.match(noCoordsLongName, /^https:\/\/maps\.google\.com\/\?q=/);
+});
+
+test('buildShareText handles compact URL, includeMapUrl option, surrogate-safe memo truncation, hashtags, and missing rating', () => {
+  const emojiMemo = '🍣'.repeat(95);
+  const visitObj = {
+    name: '味処 玉峰',
+    area: '島根県・奥出雲町',
+    category: 'ラーメン',
+    rating: 5,
+    memo: emojiMemo,
+    lat: 35.2158508,
+    lng: 133.0668652,
+    googleMapsUrl:
+      'https://www.google.com/maps/place/%E3%80%92699-1701+%E5%B3%B6%E6%A0%B9%E7%9C%8C/@35.2158508,133.0668652,16z'
+  };
+  const text = buildShareText(visitObj, ['#ラーメン', 'もぐログ', '#奥出雲 グルメ', '#奥出雲グルメ']);
+
+  assert.doesNotMatch(text, /\/maps\/place\/%/);
+  assert.match(text, /📍 https:\/\/maps\.google\.com\/\?q=35\.215851,133\.066865/);
+  assert.match(text, /🍣…/);
+  assert.doesNotMatch(text, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:[^\uD800-\uDBFF]|^)[\uDC00-\uDFFF]/);
+
+  const hashtagMatches = text.match(/#[^\s#]+/g) || [];
+  assert.equal(new Set(hashtagMatches).size, hashtagMatches.length);
+  assert.ok(hashtagMatches.includes('#奥出雲グルメ'));
+  assert.doesNotMatch(text, /##/);
+
+  const noMapText = buildShareText(visitObj, '#食べ歩き', { includeMapUrl: false });
+  assert.doesNotMatch(noMapText, /https:\/\//);
+  assert.doesNotMatch(noMapText, /📍/);
+  assert.match(noMapText, /#食べ歩き$/);
+
+  const noRatingText = buildShareText(
+    {
+      name: 'テスト店',
+      area: '東京都',
+      rating: null,
+      memo: ''
+    },
+    null
+  );
+  assert.doesNotMatch(noRatingText, /undefined|NaN/);
+  assert.match(noRatingText, /\(0\/5\)/);
+});
+
+test('parseGoogleMapsInput handles decoded spaces, coordinate paths, full-width coords, parens, and ll queries', () => {
+  const spacedUrl = parseGoogleMapsInput('https://www.google.com/maps/place/味処 玉峰/@35.2158508,133.0668652,16z');
+  assert.equal(spacedUrl.lat, 35.2158508);
+  assert.equal(spacedUrl.lng, 133.0668652);
+  assert.equal(spacedUrl.placeName, '味処 玉峰');
+
+  const coordPlacePath = parseGoogleMapsInput('https://www.google.com/maps/place/35.658034,139.701636/@35.658,139.701,17z');
+  assert.equal(coordPlacePath.lat, 35.658);
+  assert.equal(coordPlacePath.lng, 139.701);
+  assert.equal(coordPlacePath.placeName, null);
+
+  const fullWidthCoords = parseGoogleMapsInput('３５．６５８０３４、１３９．７０１６３６');
+  assert.ok(Math.abs(fullWidthCoords.lat - 35.658034) < 1e-6);
+  assert.ok(Math.abs(fullWidthCoords.lng - 139.701636) < 1e-6);
+
+  const parenUrl = parseGoogleMapsInput('(https://www.google.com/maps/place/Shop+(Main)/@35.658,139.701,17z)');
+  assert.match(parenUrl.url, /\(Main\)/);
+  assert.doesNotMatch(parenUrl.url, /\)$/);
+  assert.equal(parenUrl.placeName, 'Shop (Main)');
+
+  const queryAndLl = parseGoogleMapsInput('https://maps.google.com/?q=一蘭&ll=35.661,139.701');
+  assert.equal(queryAndLl.query, '一蘭');
+  assert.equal(queryAndLl.lat, 35.661);
+  assert.equal(queryAndLl.lng, 139.701);
+});
+
+test('normalizeGooglePlaceResult extracts short area for gun + town addresses', () => {
+  const place = normalizeGooglePlaceResult({
+    id: 'place_okuidzumo',
+    displayName: { text: '味処 玉峰' },
+    formattedAddress: '日本、〒699-1701 島根県仁多郡奥出雲町亀嵩2268-2',
+    location: { latitude: 35.2158508, longitude: 133.0668652 },
+    types: ['restaurant']
+  });
+  assert.equal(place.name, '味処 玉峰');
+  assert.equal(place.area, '島根県・奥出雲町');
+});
+
+test('buildGoogleMapsUrl and buildGoogleMapsDirectionsUrl clean wrapped URLs and include placeId', () => {
+  const cleaned = buildGoogleMapsUrl({
+    name: '味処 玉峰',
+    googleMapsUrl: 'おすすめ店 https://maps.app.goo.gl/abc123\nぜひ行ってみて'
+  });
+  assert.equal(cleaned, 'https://maps.app.goo.gl/abc123');
+
+  const fallbackWithPlaceId = buildGoogleMapsUrl({
+    name: 'テスト店',
+    lat: 35.68,
+    lng: 139.76,
+    placeId: 'ChIJ12345'
+  });
+  assert.match(fallbackWithPlaceId, /^https:\/\/www\.google\.com\/maps\/search\/\?api=1&query=/);
+  assert.match(fallbackWithPlaceId, /query_place_id=ChIJ12345/);
+
+  const directions = buildGoogleMapsDirectionsUrl({
+    name: 'テスト店',
+    lat: 35.68,
+    lng: 139.76,
+    placeId: 'ChIJ12345'
+  });
+  assert.match(directions, /destination_place_id=ChIJ12345/);
+});
+
+test('validateImportPayload and isSafeImageSrc sanitize unsafe URLs, preserve 0 price, and validate coords', () => {
+  assert.equal(isSafeImageSrc('./assets/sample-ramen.jpg'), true);
+  assert.equal(isSafeImageSrc('https://example.com/photo.jpg'), true);
+  assert.equal(isSafeImageSrc('blob:https://example.com/12345'), true);
+  assert.equal(isSafeImageSrc('data:image/jpeg;base64,/9j/4AAQSkZJRg=='), true);
+  assert.equal(isSafeImageSrc('javascript:alert(1)'), false);
+  assert.equal(isSafeImageSrc('data:image/svg+xml,<svg onload=alert(1)>'), false);
+  assert.equal(isSafeImageSrc('vbscript:msgbox(1)'), false);
+
+  const validated = validateImportPayload(JSON.stringify({
+    visits: [
+      {
+        id: 'v_free',
+        name: '試食イベント',
+        price: 0,
+        lat: 35.68,
+        lng: 139.76,
+        photos: [
+          './assets/ok.jpg',
+          'data:image/jpeg;base64,/9j/4AAQ',
+          'javascript:alert(1)',
+          'data:image/svg+xml,<svg></svg>'
+        ],
+        googleMapsUrl: 'javascript:alert(2)'
+      },
+      {
+        id: 'v_bad_nums',
+        name: '不正数値店',
+        price: -500,
+        lat: 999,
+        lng: 139.76
+      },
+      {
+        id: 'v_unpaired',
+        name: '片側座標店',
+        price: null,
+        lat: 35.68,
+        lng: null
+      }
+    ]
+  }));
+
+  assert.equal(validated.length, 3);
+  assert.equal(validated[0].price, 0);
+  assert.deepEqual(validated[0].photos, ['./assets/ok.jpg', 'data:image/jpeg;base64,/9j/4AAQ']);
+  assert.equal(validated[0].googleMapsUrl, '');
+  assert.equal(validated[0].lat, 35.68);
+  assert.equal(validated[0].lng, 139.76);
+
+  assert.equal(validated[1].price, null);
+  assert.equal(validated[1].lat, null);
+  assert.equal(validated[1].lng, null);
+
+  assert.equal(validated[2].price, null);
+  assert.equal(validated[2].lat, null);
+  assert.equal(validated[2].lng, null);
+});
+
+test('mergeImportVisits treats equal updatedAt as unchanged', () => {
+  const existing = [
+    { id: 'v1', name: 'A', updatedAt: '2026-01-01T00:00:00.000Z' }
+  ];
+  const incoming = [
+    { id: 'v1', name: 'A edited', updatedAt: '2026-01-01T00:00:00.000Z' }
+  ];
+  const res = mergeImportVisits(existing, incoming);
+  assert.equal(res.updated, 0);
+  assert.equal(res.added, 0);
+  assert.equal(res.merged[0].name, 'A');
+});
+
+test('formatLocalDate formats local calendar YYYY-MM-DD', () => {
+  const d = new Date(2026, 2, 5, 23, 55, 0);
+  assert.equal(formatLocalDate(d), '2026-03-05');
+});
+
+test('sw.js uses mogulog-v10 cache and bypasses /api/ requests', () => {
+  const swSource = readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
+  assert.match(swSource, /const CACHE_NAME = 'mogulog-v10';/);
+  assert.match(swSource, /url\.pathname\.startsWith\('\/api\/'\)/);
+});
+
+test('photoSrcToFile converts safe raster data URLs and blocks unsafe sources', async () => {
+  const sampleJpeg = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==';
+  const file = await photoSrcToFile(sampleJpeg, 0, '味処 玉峰');
+  assert.ok(file instanceof File);
+  assert.equal(file.type, 'image/jpeg');
+  assert.equal(file.name, '味処_玉峰_1.jpg');
+
+  const blockedSvg = await photoSrcToFile('data:image/svg+xml,<svg onload=alert(1)>', 0, '店');
+  assert.equal(blockedSvg, null);
+  const blockedJs = await photoSrcToFile('javascript:alert(1)', 0, '店');
+  assert.equal(blockedJs, null);
+});
+
+test('nativeSharePhotos shares up to 4 safe photos via Web Share API and copies text beforehand', async () => {
+  const samplePng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const originalNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  let sharedPayload = null;
+  let copiedText = '';
+
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      clipboard: {
+        writeText: async (txt) => {
+          copiedText = txt;
+        }
+      },
+      canShare: ({ files }) => Array.isArray(files) && files.length > 0 && files.length <= 4,
+      share: async (payload) => {
+        sharedPayload = payload;
+      }
+    }
+  });
+
+  try {
+    const res = await nativeSharePhotos(
+      {
+        name: '味処 玉峰',
+        photos: [
+          'javascript:alert(1)',
+          samplePng,
+          samplePng,
+          samplePng,
+          samplePng,
+          samplePng
+        ]
+      },
+      '味処 玉峰 ★★★★★',
+      { maxPhotos: 4, copyText: true }
+    );
+
+    assert.equal(res.mode, 'shared');
+    assert.equal(res.fileCount, 4);
+    assert.equal(res.copied, true);
+    assert.equal(copiedText, '味処 玉峰 ★★★★★');
+    assert.equal(sharedPayload.title, '味処 玉峰');
+    assert.equal(sharedPayload.text, '味処 玉峰 ★★★★★');
+    assert.equal(sharedPayload.files.length, 4);
+    assert.ok(sharedPayload.files.every((f) => f instanceof File && f.type === 'image/png'));
+  } finally {
+    if (originalNavDesc) {
+      Object.defineProperty(globalThis, 'navigator', originalNavDesc);
+    } else {
+      delete globalThis.navigator;
+    }
+  }
+});
+
+test('nativeSharePhotos rethrows AbortError when user cancels share sheet', async () => {
+  const samplePng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const originalNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      canShare: () => true,
+      share: async () => {
+        const err = new Error('User canceled');
+        err.name = 'AbortError';
+        throw err;
+      }
+    }
+  });
+
+  try {
+    await assert.rejects(
+      nativeSharePhotos({ name: 'Test', photos: [samplePng] }, 'hello', { copyText: false }),
+      (err) => err?.name === 'AbortError'
+    );
+  } finally {
+    if (originalNavDesc) {
+      Object.defineProperty(globalThis, 'navigator', originalNavDesc);
+    } else {
+      delete globalThis.navigator;
+    }
+  }
 });
 

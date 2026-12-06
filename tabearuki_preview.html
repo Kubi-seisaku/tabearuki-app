@@ -493,10 +493,43 @@
       return typeof lat === 'number' && typeof lng === 'number' && Number.isFinite(lat) && Number.isFinite(lng);
     }
 
+    function formatLocalDate(date = new Date()) {
+      const d = date instanceof Date ? date : new Date(date);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    }
+
+    function isSafeImgSrc(src) {
+      if (typeof src !== 'string') return false;
+      const s = src.trim();
+      if (!s) return false;
+      if (/^data:image\/(?!svg\+xml)[a-z0-9.+-]+;base64,[a-z0-9+/=\s]+$/i.test(s)) return true;
+      return /^(?:\.?\/assets\/|https?:\/\/|blob:)[^\s"'<>]+$/i.test(s);
+    }
+
     function buildGmapsUrl(v) {
-      if (v.googleMapsUrl && /^https?:\/\//i.test(v.googleMapsUrl)) return v.googleMapsUrl;
+      if (v.googleMapsUrl && /^https?:\/\//i.test(v.googleMapsUrl.trim())) {
+        try { return new URL(v.googleMapsUrl.trim()).href; } catch {}
+      }
       if (validCoord(v.lat, v.lng)) return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${v.name} ${v.lat},${v.lng}`)}`;
       return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${v.name} ${v.area || ''}`)}`;
+    }
+
+    function buildShareGmapsUrl(v) {
+      const rawUrl = typeof v.googleMapsUrl === 'string' ? v.googleMapsUrl.trim() : '';
+      const parsed = parseMapsInput(rawUrl);
+      if (/^https?:\/\/(?:maps\.app\.goo\.gl|goo\.gl|g\.co)\//i.test(rawUrl) && rawUrl.length <= 100 && /^https?:\/\/[\x21-\x7E]+$/.test(rawUrl)) {
+        return rawUrl;
+      }
+      const lat = validCoord(v.lat, v.lng) ? v.lat : parsed.lat;
+      const lng = validCoord(v.lat, v.lng) ? v.lng : parsed.lng;
+      if (validCoord(lat, lng)) {
+        return `https://maps.google.com/?q=${Number(lat.toFixed(6))},${Number(lng.toFixed(6))}`;
+      }
+      const q = (v.name || parsed.placeName || v.area || '東京 グルメ').trim();
+      const shortPrefix = 'https://maps.google.com/?q=';
+      const chars = Array.from(q);
+      while (chars.length > 1 && `${shortPrefix}${encodeURIComponent(chars.join(''))}`.length > 120) chars.pop();
+      return `${shortPrefix}${encodeURIComponent(chars.join('') || '東京')}`;
     }
 
     function buildDirUrl(v) {
@@ -528,9 +561,18 @@
       return { lat, lng, placeName };
     }
 
-    function buildShareText(v) {
+    function buildShareText(v, opts = {}) {
+      const { includeMapUrl = true } = opts;
       const tags = (v.tags || []).slice(0, 3).map(t => t.startsWith('#') ? t : `#${t}`).join(' ');
-      return `${v.name}${v.area ? `（${v.area}）` : ''} ${stars(v.rating)} (${v.rating}/5)\n${v.menu ? `🍽 ${v.menu}\n` : ''}${v.memo ? `${v.memo.slice(0, 80)}\n` : ''}📍 ${buildGmapsUrl(v)}\n${state.settings.hashtags} ${tags}`.trim();
+      const memoChars = Array.from(String(v.memo || '').trim());
+      const memoShort = memoChars.length ? `${memoChars.slice(0, 80).join('')}${memoChars.length > 80 ? '…' : ''}` : '';
+      const lines = [`${v.name}${v.area ? `（${v.area}）` : ''} ${stars(v.rating)} (${v.rating}/5)`];
+      if (v.menu) lines.push(`🍽 ${v.menu}`);
+      if (memoShort) lines.push(memoShort);
+      if (includeMapUrl) lines.push(`📍 ${buildShareGmapsUrl(v)}`);
+      const tagLine = `${state.settings.hashtags} ${tags}`.trim();
+      if (tagLine) lines.push(tagLine);
+      return lines.join('\n').trim();
     }
 
     function toast(msg) {
@@ -542,7 +584,7 @@
     }
 
     function esc(s) {
-      return String(s || '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+      return String(s || '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
     }
 
     function renderAll() {
@@ -586,11 +628,13 @@
         return;
       }
 
-      grid.innerHTML = items.map(v => `
+      grid.innerHTML = items.map(v => {
+        const thumb = isSafeImgSrc(v.photos?.[0]) ? esc(v.photos[0].trim()) : '';
+        return `
         <article class="bg-[var(--card)] border border-[var(--border)] rounded-2xl overflow-hidden flex flex-col shadow-sm hover:shadow-md transition">
           <div class="relative aspect-[4/3] bg-[var(--content)] cursor-pointer open-detail" data-id="${esc(v.id)}">
-            ${v.photos?.[0]
-              ? `<img src="${v.photos[0]}" alt="${esc(v.name)}" class="w-full h-full object-cover" />`
+            ${thumb
+              ? `<img src="${thumb}" alt="${esc(v.name)}" class="w-full h-full object-cover" />`
               : `<div class="w-full h-full flex items-center justify-center text-xs text-[var(--muted-foreground)]">写真なし</div>`}
             <span class="absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-black/70 text-white">${esc(v.category)}</span>
           </div>
@@ -605,28 +649,32 @@
             ${v.memo ? `<p class="text-xs text-[var(--muted-foreground)] line-clamp-2">${esc(v.memo)}</p>` : ''}
             <div class="mt-auto pt-2.5 border-t border-[var(--border)] flex items-center justify-between gap-2">
               <div class="flex gap-1.5">
-                <a href="${buildGmapsUrl(v)}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--content)] border border-[var(--border)]">Googleマップ</a>
+                <a href="${esc(buildGmapsUrl(v))}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--content)] border border-[var(--border)]">Googleマップ</a>
                 <button type="button" data-pin="${esc(v.id)}" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--content)] border border-[var(--border)]">ピン</button>
               </div>
               <button type="button" class="open-detail px-3 py-1 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)]" data-id="${esc(v.id)}">詳細・SNS</button>
             </div>
           </div>
         </article>
-      `).join('');
+      `;
+      }).join('');
     }
 
     function renderMapSection() {
       const mappable = state.visits.filter(v => validCoord(v.lat, v.lng));
       document.getElementById('map-list-head').textContent = `${mappable.length}軒のマップピン（全${state.visits.length}軒）`;
-      document.getElementById('map-list').innerHTML = state.visits.map(v => `
+      document.getElementById('map-list').innerHTML = state.visits.map(v => {
+        const thumb = isSafeImgSrc(v.photos?.[0]) ? esc(v.photos[0].trim()) : '';
+        return `
         <button type="button" data-map-item="${esc(v.id)}" class="w-full text-left flex items-center gap-2.5 p-2 rounded-xl border ${v.id === state.selectedId ? 'border-[var(--primary)] bg-[var(--content)]' : 'border-[var(--border)]'}">
-          ${v.photos?.[0] ? `<img src="${v.photos[0]}" class="w-12 h-12 rounded-lg object-cover shrink-0" />` : `<div class="w-12 h-12 rounded-lg bg-[var(--content)] flex items-center justify-center shrink-0">🍽</div>`}
+          ${thumb ? `<img src="${thumb}" class="w-12 h-12 rounded-lg object-cover shrink-0" />` : `<div class="w-12 h-12 rounded-lg bg-[var(--content)] flex items-center justify-center shrink-0">🍽</div>`}
           <div class="min-w-0 flex-1">
             <div class="text-xs font-bold truncate">${esc(v.name)}</div>
             <div class="text-xs text-[var(--muted-foreground)] truncate">${stars(v.rating)} ・ ${esc(v.area || '')}</div>
           </div>
         </button>
-      `).join('');
+      `;
+      }).join('');
       renderVectorPins();
     }
 
@@ -657,13 +705,14 @@
       state.visits.filter(v => validCoord(v.lat, v.lng)).forEach(v => {
         const x = w / 2 + (v.lng - state.map.centerLng) * scale;
         const y = h / 2 - (v.lat - state.map.centerLat) * scale;
+        const thumb = isSafeImgSrc(v.photos?.[0]) ? esc(v.photos[0].trim()) : '';
         const pin = document.createElement('button');
         pin.type = 'button';
         pin.className = `absolute -translate-x-1/2 -translate-y-full flex flex-col items-center cursor-pointer ${v.id === state.selectedId ? 'z-20 scale-110' : 'z-10'}`;
         pin.style.left = `${x}px`; pin.style.top = `${y}px`;
         pin.innerHTML = `
           <div class="w-11 h-11 rounded-full border-2 ${v.id === state.selectedId ? 'border-amber-400' : 'border-white'} overflow-hidden shadow-md bg-[var(--primary)] flex items-center justify-center">
-            ${v.photos?.[0] ? `<img src="${v.photos[0]}" class="w-full h-full object-cover" />` : `<span class="text-white text-sm">🍽</span>`}
+            ${thumb ? `<img src="${thumb}" class="w-full h-full object-cover" />` : `<span class="text-white text-sm">🍽</span>`}
           </div>
           <span class="mt-0.5 px-2 py-0.5 rounded-full bg-[var(--card)] border border-[var(--border)] text-xs font-bold shadow-sm max-w-[120px] truncate">${esc(v.name)}</span>
         `;
@@ -680,15 +729,16 @@
       }
       renderMapSection();
       const card = document.getElementById('map-floating-card');
+      const thumb = isSafeImgSrc(v.photos?.[0]) ? esc(v.photos[0].trim()) : '';
       card.classList.remove('hidden');
       card.innerHTML = `
-        ${v.photos?.[0] ? `<img src="${v.photos[0]}" class="w-16 h-16 rounded-xl object-cover shrink-0" />` : ''}
+        ${thumb ? `<img src="${thumb}" class="w-16 h-16 rounded-xl object-cover shrink-0" />` : ''}
         <div class="min-w-0 flex-1 space-y-1">
           <div class="text-sm font-bold truncate">${esc(v.name)}</div>
           <div class="text-xs text-[var(--muted-foreground)] truncate">${stars(v.rating)} ・ ${esc(v.area || '')}</div>
           <div class="flex flex-wrap gap-1.5">
             <button type="button" id="mf-detail" class="px-2.5 py-1 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">詳細・SNS</button>
-            <a href="${buildDirUrl(v)}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--content)] border border-[var(--border)]">Googleマップ経路</a>
+            <a href="${esc(buildDirUrl(v))}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--content)] border border-[var(--border)]">Googleマップ経路</a>
           </div>
         </div>
         <button type="button" id="mf-close" class="w-7 h-7 rounded-full bg-[var(--content)] text-xs font-bold shrink-0">✕</button>
@@ -733,9 +783,9 @@
       document.getElementById('edit-id').value = v?.id || '';
       document.getElementById('field-name').value = v?.name || '';
       document.getElementById('field-category').innerHTML = CATEGORIES.map(c => `<option value="${c}" ${v?.category === c ? 'selected' : ''}>${c}</option>`).join('');
-      document.getElementById('field-date').value = v?.visitDate || new Date().toISOString().slice(0, 10);
+      document.getElementById('field-date').value = v?.visitDate || formatLocalDate();
       document.getElementById('field-area').value = v?.area || '';
-      document.getElementById('field-price').value = v?.price || '';
+      document.getElementById('field-price').value = v?.price != null && v?.price !== '' ? v.price : '';
       document.getElementById('field-gmaps-url').value = v?.googleMapsUrl || '';
       document.getElementById('field-address').value = v?.address || '';
       document.getElementById('field-lat').value = validCoord(v?.lat, v?.lng) ? v.lat : '';
@@ -758,9 +808,11 @@
     }
 
     function renderEditorThumbs() {
-      document.getElementById('photo-thumbs').innerHTML = state.editorPhotos.map((src, i) => `
+      document.getElementById('photo-thumbs').innerHTML = state.editorPhotos
+        .filter(src => isSafeImgSrc(src))
+        .map((src, i) => `
         <div class="relative w-20 h-20 rounded-xl overflow-hidden border border-[var(--border)]">
-          <img src="${src}" class="w-full h-full object-cover" />
+          <img src="${esc(src.trim())}" class="w-full h-full object-cover" />
           <button type="button" data-rm-photo="${i}" class="absolute top-1 right-1 w-5 h-5 rounded-full bg-black/70 text-white text-xs">✕</button>
         </div>
       `).join('');
@@ -770,15 +822,17 @@
       state.selectedId = v.id;
       document.getElementById('detail-title').textContent = v.name;
       const shareTxt = buildShareText(v);
+      const safePhotos = (v.photos || []).filter(p => isSafeImgSrc(p)).map(p => esc(p.trim()));
+      const hasPrice = v.price != null && v.price !== '' && Number.isFinite(Number(v.price));
       document.getElementById('detail-body').innerHTML = `
-        ${v.photos?.length ? `<div class="grid grid-cols-1 sm:grid-cols-2 gap-2">${v.photos.map(p => `<img src="${p}" class="w-full aspect-[4/3] object-cover rounded-xl border border-[var(--border)]" />`).join('')}</div>` : ''}
+        ${safePhotos.length ? `<div class="grid grid-cols-1 sm:grid-cols-2 gap-2">${safePhotos.map(p => `<img src="${p}" class="w-full aspect-[4/3] object-cover rounded-xl border border-[var(--border)]" />`).join('')}</div>` : ''}
         <div class="space-y-1.5">
           <div class="flex flex-wrap items-center gap-2 text-xs">
             <span class="px-2.5 py-0.5 rounded-full bg-[var(--content)] border border-[var(--border)] font-bold">${esc(v.category)}</span>
             ${v.area ? `<span class="px-2.5 py-0.5 rounded-full bg-[var(--content)] font-semibold text-[var(--primary)]">📍 ${esc(v.area)}</span>` : ''}
             <span class="font-mono text-[var(--muted-foreground)]">${esc(v.visitDate)}</span>
           </div>
-          <div class="text-sm font-bold text-amber-500">${stars(v.rating)} <span class="text-[var(--foreground)]">(${v.rating}/5)</span> ${v.price ? `・ ¥${Number(v.price).toLocaleString()}` : ''}</div>
+          <div class="text-sm font-bold text-amber-500">${stars(v.rating)} <span class="text-[var(--foreground)]">(${v.rating}/5)</span> ${hasPrice ? `・ ¥${Number(v.price).toLocaleString()}` : ''}</div>
           ${v.menu ? `<div class="text-sm font-semibold">🍽 ${esc(v.menu)}</div>` : ''}
           ${v.memo ? `<p class="text-sm text-[var(--muted-foreground)] whitespace-pre-line">${esc(v.memo)}</p>` : ''}
         </div>
@@ -787,20 +841,26 @@
           <div class="text-xs font-bold">📍 Googleマップ・アクセス</div>
           ${v.address ? `<div class="text-xs text-[var(--muted-foreground)]">${esc(v.address)}</div>` : ''}
           <div class="flex flex-wrap gap-2">
-            <a href="${buildGmapsUrl(v)}" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">Googleマップで開く</a>
-            <a href="${buildDirUrl(v)}" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-[var(--card)] border border-[var(--border)]">徒歩ルート案内</a>
+            <a href="${esc(buildGmapsUrl(v))}" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">Googleマップで開く</a>
+            <a href="${esc(buildDirUrl(v))}" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-[var(--card)] border border-[var(--border)]">徒歩ルート案内</a>
           </div>
         </div>
 
         <div class="bg-[var(--content)] border border-[var(--border)] rounded-xl p-3 space-y-2">
           <div class="text-xs font-bold">📣 SNSで共有</div>
-          <textarea id="detail-share-text" rows="3" class="w-full bg-[var(--card)] border border-[var(--border)] rounded-xl p-2 text-xs">${esc(shareTxt)}</textarea>
+          <label class="inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer">
+            <input type="checkbox" id="detail-share-include-map" checked class="accent-[var(--primary)]" />
+            <span>📍 GoogleマップURLを含める</span>
+          </label>
+          <textarea id="detail-share-text" rows="4" class="w-full bg-[var(--card)] border border-[var(--border)] rounded-xl p-2 text-xs">${esc(shareTxt)}</textarea>
           <div class="flex flex-wrap gap-2">
+            ${safePhotos.length ? `<button type="button" id="btn-share-photos" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">📸 写真付きで共有（${Math.min(safePhotos.length, 4)}枚）</button>` : ''}
             <button type="button" id="btn-x" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-black text-white">𝕏 投稿</button>
             <button type="button" id="btn-line" class="px-3 py-1.5 rounded-xl text-xs font-bold text-white" style="background:#06C755">LINE 送信</button>
             <button type="button" id="btn-ig" class="px-3 py-1.5 rounded-xl text-xs font-bold text-white" style="background:linear-gradient(135deg,#F58529,#DD2A7B,#8134AF)">Instagramカード作成</button>
             <button type="button" id="btn-copy" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-[var(--card)] border border-[var(--border)]">コピー</button>
           </div>
+          ${safePhotos.length ? `<p class="text-[11px] leading-relaxed text-[var(--muted-foreground)]">💡 写真を載せる場合は「📸 写真付きで共有」（最大4枚）が便利です。下の「𝕏 投稿」ではマップURLのリンクカード表示中はX側で画像を追加できないため、上のチェックを外すかX側でカード右上の×を閉じてください。</p>` : ''}
         </div>
       `;
 
@@ -815,7 +875,51 @@
         renderAll();
         toast('記録を削除しました');
       };
-      const getTxt = () => document.getElementById('detail-share-text').value;
+      const shareTextarea = document.getElementById('detail-share-text');
+      const mapCheck = document.getElementById('detail-share-include-map');
+      let lastAuto = shareTxt;
+      mapCheck?.addEventListener('change', () => {
+        const nextAuto = buildShareText(v, { includeMapUrl: mapCheck.checked });
+        if (shareTextarea.value.trim() === lastAuto.trim()) {
+          shareTextarea.value = nextAuto;
+        } else if (!mapCheck.checked) {
+          shareTextarea.value = shareTextarea.value.split('\n').filter(l => !l.trim().startsWith('📍 ')).join('\n').trim();
+        } else {
+          const u = buildShareGmapsUrl(v);
+          if (!shareTextarea.value.includes(u)) shareTextarea.value = `${shareTextarea.value.trim()}\n📍 ${u}`;
+        }
+        lastAuto = nextAuto;
+      });
+      const getTxt = () => shareTextarea.value;
+      document.getElementById('btn-share-photos')?.addEventListener('click', async () => {
+        const photos = (v.photos || []).filter(p => isSafeImgSrc(p)).slice(0, 4);
+        const text = getTxt();
+        try { await navigator.clipboard?.writeText(text); } catch {}
+        const files = (await Promise.all(photos.map(async (src, idx) => {
+          try {
+            const res = await fetch(src);
+            const blob = await res.blob();
+            return new File([blob], `mogulog_${idx + 1}.jpg`, { type: blob.type || 'image/jpeg' });
+          } catch { return null; }
+        }))).filter(Boolean);
+        if (!files.length) return toast('写真の読み込みに失敗しました');
+        if (navigator.share && (!navigator.canShare || navigator.canShare({ files }))) {
+          try {
+            await navigator.share({ title: v.name, text, files });
+            toast(`写真${files.length}枚を共有しました（本文もコピー済み）`);
+            return;
+          } catch (err) {
+            if (err?.name === 'AbortError') return;
+          }
+        }
+        files.forEach((f, idx) => setTimeout(() => {
+          const u = URL.createObjectURL(f);
+          const a = document.createElement('a'); a.href = u; a.download = f.name;
+          document.body.appendChild(a); a.click(); document.body.removeChild(a);
+          setTimeout(() => URL.revokeObjectURL(u), 2000);
+        }, idx * 150));
+        toast(`写真${files.length}枚を保存し、本文をコピーしました`);
+      });
       document.getElementById('btn-x').onclick = () => window.open(`https://twitter.com/intent/tweet?text=${encodeURIComponent(getTxt())}`, '_blank', 'noopener');
       document.getElementById('btn-line').onclick = () => window.open(`https://line.me/R/msg/text/?${encodeURIComponent(getTxt())}`, '_blank', 'noopener');
       document.getElementById('btn-copy').onclick = async () => { await navigator.clipboard.writeText(getTxt()); toast('テキストをコピーしました'); };
@@ -979,13 +1083,15 @@
       const id = document.getElementById('edit-id').value;
       const lat = parseFloat(document.getElementById('field-lat').value);
       const lng = parseFloat(document.getElementById('field-lng').value);
+      const priceRaw = document.getElementById('field-price').value.trim();
+      const priceNum = priceRaw !== '' ? Number(priceRaw) : NaN;
       const saved = await putVisit({
         id: id || undefined,
         name: document.getElementById('field-name').value.trim(),
         category: document.getElementById('field-category').value,
         visitDate: document.getElementById('field-date').value,
         area: document.getElementById('field-area').value.trim(),
-        price: document.getElementById('field-price').value ? Number(document.getElementById('field-price').value) : null,
+        price: Number.isFinite(priceNum) && priceNum >= 0 ? priceNum : null,
         googleMapsUrl: document.getElementById('field-gmaps-url').value.trim(),
         address: document.getElementById('field-address').value.trim(),
         lat: Number.isFinite(lat) ? lat : null,
@@ -1034,7 +1140,9 @@
       const a = document.createElement('a');
       a.download = `${state.ig.visit?.name || 'mogulog'}_card.png`;
       a.href = c.toDataURL('image/png');
+      document.body.appendChild(a);
       a.click();
+      document.body.removeChild(a);
       toast('PNG画像をダウンロードしました');
     });
     document.getElementById('btn-ig-share').addEventListener('click', async () => {
@@ -1048,8 +1156,13 @@
     document.getElementById('btn-export-json').addEventListener('click', () => {
       const blob = new Blob([JSON.stringify({ app: 'mogulog', exportedAt: new Date().toISOString(), visits: state.visits }, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
-      const a = document.createElement('a'); a.href = url; a.download = `mogulog-backup-${new Date().toISOString().slice(0, 10)}.json`; a.click();
-      URL.revokeObjectURL(url);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `mogulog-backup-${formatLocalDate()}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
       toast('JSONを書き出しました');
     });
 

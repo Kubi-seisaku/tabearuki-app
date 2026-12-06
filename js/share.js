@@ -1,4 +1,5 @@
-import { buildGoogleMapsUrl } from './maps.js';
+import { buildShareGoogleMapsUrl } from './maps.js';
+import { isSafeImageSrc } from './db.js';
 
 /**
  * Format star rating visually, e.g. "★★★★☆"
@@ -9,21 +10,47 @@ export function formatStars(rating) {
 }
 
 /**
- * Build ready-to-post SNS share text including shop info, memo, map link, and hashtags.
+ * Build ready-to-post SNS share text including shop info, memo, optional map link, and hashtags.
  */
-export function buildShareText(visit, customHashtags = '#食べ歩き #もぐログ') {
-  const stars = formatStars(visit.rating);
-  const mapUrl = buildGoogleMapsUrl(visit);
-  const areaPart = visit.area ? `（${visit.area}）` : '';
-  const menuPart = visit.menu ? `🍽 ${visit.menu}\n` : '';
-  const memoPart = visit.memo ? `${visit.memo.slice(0, 90)}${visit.memo.length > 90 ? '…' : ''}\n` : '';
-  const extraTags = (visit.tags || [])
-    .slice(0, 3)
-    .map((t) => (t.startsWith('#') ? t : `#${t}`))
-    .join(' ');
-  const hashtags = [customHashtags.trim(), extraTags].filter(Boolean).join(' ');
+export function buildShareText(visit, customHashtags = '#食べ歩き #もぐログ', options = {}) {
+  const { includeMapUrl = true } = options || {};
+  const ratingNum = Math.max(0, Math.min(5, Math.round(Number(visit?.rating) || 0)));
+  const stars = formatStars(ratingNum);
+  const mapUrl = includeMapUrl ? buildShareGoogleMapsUrl(visit) : '';
+  const areaPart = visit?.area ? `（${visit.area}）` : '';
+  const memoTrimmed = String(visit?.memo || '').trim();
+  const memoChars = Array.from(memoTrimmed);
+  const memoShort = memoChars.length
+    ? `${memoChars.slice(0, 90).join('')}${memoChars.length > 90 ? '…' : ''}`
+    : '';
 
-  return `${visit.name}${areaPart} ${stars} (${visit.rating}/5)\n${menuPart}${memoPart}📍 ${mapUrl}\n${hashtags}`.trim();
+  const baseHashtagStr = customHashtags == null ? '' : String(customHashtags).trim();
+  const rawBaseTags = baseHashtagStr ? baseHashtagStr.split(/\s+/).filter(Boolean) : [];
+  const rawExtraTags = (visit?.tags || [])
+    .slice(0, 3)
+    .map((t) => String(t || '').replace(/\s+/g, '').trim())
+    .filter(Boolean);
+
+  const seenTags = new Set();
+  const mergedTags = [];
+  for (const raw of [...rawBaseTags, ...rawExtraTags]) {
+    const normalized = raw.startsWith('#') ? raw : `#${raw}`;
+    const key = normalized.toLowerCase();
+    if (normalized.length > 1 && !seenTags.has(key)) {
+      seenTags.add(key);
+      mergedTags.push(normalized);
+    }
+  }
+  const hashtags = mergedTags.join(' ');
+  const name = String(visit?.name || '').trim();
+
+  const lines = [`${name}${areaPart} ${stars} (${ratingNum}/5)`];
+  if (visit?.menu) lines.push(`🍽 ${visit.menu}`);
+  if (memoShort) lines.push(memoShort);
+  if (mapUrl) lines.push(`📍 ${mapUrl}`);
+  if (hashtags) lines.push(hashtags);
+
+  return lines.join('\n').trim();
 }
 
 export function buildXShareUrl(text) {
@@ -165,20 +192,22 @@ export async function renderInstagramCard(canvas, visit, options = {}) {
   ctx.fillStyle = '#E09117';
   ctx.fillText(formatStars(visit.rating), textX, cursorY);
 
-  const ratingLabel = `${Number(visit.rating).toFixed(1)}`;
+  const ratingLabel = `${Math.max(0, Math.min(5, Number(visit?.rating) || 0)).toFixed(1)}`;
   ctx.font = '700 28px "DM Mono", monospace';
   ctx.fillStyle = p.ink;
   ctx.fillText(ratingLabel, textX + 180, cursorY);
 
-  if (visit.area) {
+  if (visit?.area) {
     ctx.font = '600 25px "Zen Kaku Gothic New", sans-serif';
-    const areaText = `📍 ${visit.area}`;
-    const areaW = Math.min(ctx.measureText(areaText).width + 36, 360);
-    roundRect(ctx, cardX + cardW - innerPad - areaW, cursorY - 32, areaW, 44, 22);
-    ctx.fillStyle = p.badgeBg;
-    ctx.fill();
-    ctx.fillStyle = p.accent;
-    ctx.fillText(areaText, cardX + cardW - innerPad - areaW + 18, cursorY - 1);
+    const areaText = wrapJapaneseText(ctx, `📍 ${visit.area}`, 360 - 36, 1)[0] || '';
+    if (areaText) {
+      const areaW = Math.min(ctx.measureText(areaText).width + 36, 360);
+      roundRect(ctx, cardX + cardW - innerPad - areaW, cursorY - 32, areaW, 44, 22);
+      ctx.fillStyle = p.badgeBg;
+      ctx.fill();
+      ctx.fillStyle = p.accent;
+      ctx.fillText(areaText, cardX + cardW - innerPad - areaW + 18, cursorY - 1);
+    }
   }
 
   cursorY += 64;
@@ -186,14 +215,14 @@ export async function renderInstagramCard(canvas, visit, options = {}) {
   // Shop name
   ctx.font = '800 46px "Zen Kaku Gothic New", sans-serif';
   ctx.fillStyle = p.ink;
-  const nameLines = wrapJapaneseText(ctx, visit.name || '名称未設定', maxTextW, 2);
+  const nameLines = wrapJapaneseText(ctx, visit?.name || '名称未設定', maxTextW, 2);
   nameLines.forEach((line) => {
     ctx.fillText(line, textX, cursorY);
     cursorY += 56;
   });
 
   // Menu highlight
-  if (visit.menu) {
+  if (visit?.menu) {
     cursorY += 4;
     ctx.font = '700 28px "Zen Kaku Gothic New", sans-serif';
     ctx.fillStyle = p.accent;
@@ -204,73 +233,248 @@ export async function renderInstagramCard(canvas, visit, options = {}) {
     cursorY += 8;
   }
 
+  const footerY = cardY + cardH - 36;
+  const dividerY = footerY - 38;
+
   // Memo excerpt
-  if (visit.memo) {
+  if (visit?.memo) {
     ctx.font = '400 27px "Zen Kaku Gothic New", sans-serif';
     ctx.fillStyle = p.muted;
-    const maxLines = aspect === 'square' ? 2 : 3;
-    const memoLines = wrapJapaneseText(ctx, visit.memo, maxTextW, maxLines);
-    memoLines.forEach((line) => {
-      ctx.fillText(line, textX, cursorY);
-      cursorY += 38;
-    });
+    const availableLines = Math.max(0, Math.floor((dividerY - 14 - cursorY) / 38));
+    const maxLines = Math.min(aspect === 'square' ? 2 : 3, availableLines);
+    if (maxLines > 0) {
+      const memoLines = wrapJapaneseText(ctx, visit.memo, maxTextW, maxLines);
+      memoLines.forEach((line) => {
+        ctx.fillText(line, textX, cursorY);
+        cursorY += 38;
+      });
+    }
   }
 
   // Footer branding
-  const footerY = cardY + cardH - 36;
   ctx.strokeStyle = p.border;
   ctx.lineWidth = 1.5;
   ctx.beginPath();
-  ctx.moveTo(textX, footerY - 38);
-  ctx.lineTo(cardX + cardW - innerPad, footerY - 38);
+  ctx.moveTo(textX, dividerY);
+  ctx.lineTo(cardX + cardW - innerPad, dividerY);
   ctx.stroke();
 
   ctx.font = '700 22px "Zen Kaku Gothic New", sans-serif';
   ctx.fillStyle = p.accent;
-  ctx.fillText('もぐログ | 食べ歩きジャーナル', textX, footerY);
+  const brandText = 'もぐログ | 食べ歩きジャーナル';
+  const brandW = ctx.measureText(brandText).width;
+  ctx.fillText(brandText, textX, footerY);
 
-  const tagsLine = (visit.tags || [])
+  const rawTagsLine = (visit?.tags || [])
     .slice(0, 3)
+    .map((t) => String(t || '').trim())
+    .filter(Boolean)
     .map((t) => (t.startsWith('#') ? t : `#${t}`))
     .join(' ');
-  if (tagsLine) {
+  const maxTagsW = maxTextW - brandW - 24;
+  if (rawTagsLine && maxTagsW > 60) {
     ctx.font = '500 21px "Zen Kaku Gothic New", sans-serif';
     ctx.fillStyle = p.muted;
-    ctx.textAlign = 'right';
-    ctx.fillText(tagsLine, cardX + cardW - innerPad, footerY);
-    ctx.textAlign = 'left';
+    const fittedTags = wrapJapaneseText(ctx, rawTagsLine, maxTagsW, 1)[0] || '';
+    if (fittedTags) {
+      ctx.textAlign = 'right';
+      ctx.fillText(fittedTags, cardX + cardW - innerPad, footerY);
+      ctx.textAlign = 'left';
+    }
   }
 }
 
 export function downloadShareCard(canvas, shopName = 'mogulog') {
-  const safeName = (shopName || 'mogulog').replace(/[^\p{L}\p{N}_-]+/gu, '_');
+  const cleaned = String(shopName || 'mogulog')
+    .replace(/[^\p{L}\p{N}_-]+/gu, '_')
+    .replace(/^_+|_+$/g, '');
+  const safeName = cleaned || 'mogulog';
   const link = document.createElement('a');
   link.download = `${safeName}_share_card.png`;
   link.href = canvas.toDataURL('image/png');
+  document.body.appendChild(link);
   link.click();
+  document.body.removeChild(link);
 }
 
-export async function nativeShareCard(canvas, visit) {
+export async function nativeShareCard(canvas, visit, customHashtags = '#食べ歩き #もぐログ') {
   if (!navigator.share) {
     throw new Error('このブラウザでは共有シート（Web Share API）に対応していません。画像をダウンロードしてInstagramに投稿してください。');
   }
   const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
-  const file = new File([blob], 'mogulog-card.png', { type: 'image/png' });
-  const text = buildShareText(visit);
+  const text = buildShareText(visit, customHashtags);
+  const mapUrl = buildShareGoogleMapsUrl(visit);
 
-  if (navigator.canShare && navigator.canShare({ files: [file] })) {
-    await navigator.share({
-      title: visit.name,
-      text,
-      files: [file]
-    });
-  } else {
-    await navigator.share({
-      title: visit.name,
-      text,
-      url: buildGoogleMapsUrl(visit)
-    });
+  if (blob) {
+    const file = new File([blob], 'mogulog-card.png', { type: 'image/png' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({
+        title: visit.name,
+        text,
+        files: [file]
+      });
+      return;
+    }
   }
+
+  await navigator.share({
+    title: visit.name,
+    text,
+    url: mapUrl
+  });
+}
+
+const MIME_EXT_MAP = {
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'image/gif': '.gif'
+};
+
+function sanitizeBaseFilename(name) {
+  const cleaned = String(name || 'mogulog')
+    .replace(/[^\p{L}\p{N}_-]+/gu, '_')
+    .replace(/^_+|_+$/g, '');
+  return cleaned || 'mogulog';
+}
+
+function dataUrlToBlobSync(dataUrl) {
+  const match = String(dataUrl || '').match(/^data:(image\/[a-z0-9.+-]+);base64,([a-z0-9+/=\s]+)$/i);
+  if (!match) return null;
+  const mime = match[1].toLowerCase();
+  if (mime === 'image/svg+xml') return null;
+  const binary = atob(match[2].replace(/\s+/g, ''));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mime });
+}
+
+export async function photoSrcToFile(src, index = 0, shopName = 'mogulog') {
+  if (!isSafeImageSrc(src)) return null;
+  const trimmed = String(src).trim();
+  const baseName = sanitizeBaseFilename(shopName);
+  let blob = null;
+
+  if (/^data:/i.test(trimmed)) {
+    try {
+      blob = dataUrlToBlobSync(trimmed);
+    } catch {
+      blob = null;
+    }
+  }
+
+  if (!blob && typeof fetch === 'function') {
+    try {
+      const res = await fetch(trimmed);
+      if (res.ok) {
+        const fetched = await res.blob();
+        if (fetched && fetched.size > 0 && /^image\//i.test(fetched.type) && fetched.type !== 'image/svg+xml') {
+          blob = fetched;
+        }
+      }
+    } catch {
+      // Fallback to canvas re-encode below
+    }
+  }
+
+  if (!blob && typeof document !== 'undefined') {
+    try {
+      const img = await loadImage(trimmed);
+      const canvas = document.createElement('canvas');
+      canvas.width = img.naturalWidth || img.width;
+      canvas.height = img.naturalHeight || img.height;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0);
+      blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.9));
+    } catch {
+      blob = null;
+    }
+  }
+
+  if (!blob) return null;
+  const mime = MIME_EXT_MAP[blob.type?.toLowerCase()] ? blob.type.toLowerCase() : 'image/jpeg';
+  const ext = MIME_EXT_MAP[mime] || '.jpg';
+  const finalBlob = blob.type === mime ? blob : new Blob([blob], { type: mime });
+  return new File([finalBlob], `${baseName}_${index + 1}${ext}`, { type: mime });
+}
+
+function downloadPhotoFiles(files) {
+  if (typeof document === 'undefined' || !files.length) return;
+  files.forEach((file, idx) => {
+    setTimeout(() => {
+      const url = URL.createObjectURL(file);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = file.name;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 2500);
+    }, idx * 180);
+  });
+}
+
+/**
+ * Share up to maxPhotos (default 4 for X/Twitter limit) of a visit's original photos
+ * via Web Share API Level 2, copying the share text to the clipboard beforehand so
+ * apps that drop share-sheet text (like iOS X/LINE extensions) still let the user paste it.
+ */
+export async function nativeSharePhotos(visit, text, options = {}) {
+  const { maxPhotos = 4, copyText = true } = options || {};
+  const safePhotos = (visit?.photos || [])
+    .filter((p) => isSafeImageSrc(p))
+    .slice(0, Math.max(1, Math.min(4, Number(maxPhotos) || 4)));
+
+  if (!safePhotos.length) {
+    throw new Error('共有できる写真がありません。');
+  }
+
+  const filePromises = safePhotos.map((src, idx) => photoSrcToFile(src, idx, visit?.name || 'mogulog'));
+  const copyPromise = copyText && text ? copyTextSafely(text).catch(() => false) : Promise.resolve(false);
+
+  const [settledFiles, copied] = await Promise.all([Promise.all(filePromises), copyPromise]);
+  const files = settledFiles.filter(Boolean);
+
+  if (!files.length) {
+    throw new Error('写真データを共有形式に変換できませんでした。');
+  }
+
+  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    const canShareAll = !navigator.canShare || navigator.canShare({ files });
+    if (canShareAll) {
+      try {
+        await navigator.share({
+          title: visit?.name || 'もぐログ',
+          text,
+          files
+        });
+        return { mode: 'shared', fileCount: files.length, copied };
+      } catch (err) {
+        if (err?.name === 'AbortError') throw err;
+        // Retry with cover photo only if multi-file share was rejected by target platform
+        if (files.length > 1 && (!navigator.canShare || navigator.canShare({ files: [files[0]] }))) {
+          try {
+            await navigator.share({
+              title: visit?.name || 'もぐログ',
+              text,
+              files: [files[0]]
+            });
+            return { mode: 'shared', fileCount: 1, copied };
+          } catch (retryErr) {
+            if (retryErr?.name === 'AbortError') throw retryErr;
+          }
+        }
+      }
+    }
+  }
+
+  downloadPhotoFiles(files);
+  return { mode: 'downloaded', fileCount: files.length, copied };
 }
 
 export async function copyTextSafely(text) {
@@ -314,15 +518,19 @@ export async function shareBackupJsonFile(jsonText, filename) {
   const a = document.createElement('a');
   a.href = url;
   a.download = filename;
+  document.body.appendChild(a);
   a.click();
-  URL.revokeObjectURL(url);
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
   return 'downloaded';
 }
 
 function loadImage(src) {
   return new Promise((resolve, reject) => {
     const img = new Image();
-    img.crossOrigin = 'anonymous';
+    if (/^https?:\/\//i.test(String(src || '').trim())) {
+      img.crossOrigin = 'anonymous';
+    }
     img.onload = () => resolve(img);
     img.onerror = reject;
     img.src = src;
@@ -384,8 +592,8 @@ function wrapJapaneseText(ctx, text, maxWidth, maxLines) {
   if (current && lines.length < maxLines) {
     lines.push(current);
   } else if (lines.length === maxLines && current) {
-    const last = lines[maxLines - 1];
-    lines[maxLines - 1] = last.slice(0, Math.max(1, last.length - 1)) + '…';
+    const lastChars = Array.from(lines[maxLines - 1]);
+    lines[maxLines - 1] = lastChars.slice(0, Math.max(1, lastChars.length - 1)).join('') + '…';
   }
   return lines;
 }

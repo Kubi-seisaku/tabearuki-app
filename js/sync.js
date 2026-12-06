@@ -262,16 +262,21 @@ export class GoogleDriveSyncClient {
     });
   }
 
+  handleUnauthorized() {
+    this.accessToken = null;
+    this.expiresAt = 0;
+    this.persistSessionToken();
+    throw new Error('Google認証の有効期限が切れました。再接続してください。');
+  }
+
   async findSyncFileId(token) {
     const q = encodeURIComponent(`name='${SYNC_FILENAME}' and trashed=false`);
     const res = await fetch(
-      `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${q}&fields=files(id,name,modifiedTime)&pageSize=5`,
+      `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${q}&orderBy=modifiedTime%20desc&fields=files(id,name,modifiedTime)&pageSize=5`,
       { headers: { Authorization: `Bearer ${token}` } }
     );
     if (res.status === 401) {
-      this.accessToken = null;
-      this.persistSessionToken();
-      throw new Error('Google認証の有効期限が切れました。再接続してください。');
+      this.handleUnauthorized();
     }
     if (!res.ok) {
       throw new Error(`Googleドライブ検索エラー (${res.status})`);
@@ -284,6 +289,9 @@ export class GoogleDriveSyncClient {
     const res = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`, {
       headers: { Authorization: `Bearer ${token}` }
     });
+    if (res.status === 401) {
+      this.handleUnauthorized();
+    }
     if (!res.ok) {
       throw new Error(`同期データ取得エラー (${res.status})`);
     }
@@ -315,13 +323,16 @@ export class GoogleDriveSyncClient {
           body: bodyJson
         }
       );
+      if (res.status === 401) {
+        this.handleUnauthorized();
+      }
       if (!res.ok) {
         throw new Error(`Googleドライブ更新エラー (${res.status})`);
       }
       return fileId;
     }
 
-    const boundary = `mogulog_${Date.now()}`;
+    const boundary = `mogulog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const metadata = JSON.stringify({
       name: SYNC_FILENAME,
       parents: ['appDataFolder'],
@@ -344,6 +355,9 @@ export class GoogleDriveSyncClient {
       },
       body: multipartBody
     });
+    if (res.status === 401) {
+      this.handleUnauthorized();
+    }
     if (!res.ok) {
       throw new Error(`Googleドライブ新規作成エラー (${res.status})`);
     }
