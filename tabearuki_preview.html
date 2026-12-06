@@ -520,13 +520,35 @@
       if (/^https?:\/\/(?:maps\.app\.goo\.gl|goo\.gl|g\.co)\//i.test(rawUrl) && rawUrl.length <= 100 && /^https?:\/\/[\x21-\x7E]+$/.test(rawUrl)) {
         return rawUrl;
       }
+      const cidQueryMatch = rawUrl.match(/[?&]cid=(\d+)/i);
+      if (cidQueryMatch) return `https://maps.google.com/?cid=${cidQueryMatch[1]}`;
+      const ftidMatch = rawUrl.match(/!1s0x[0-9a-f]+:0x([0-9a-f]+)/i);
+      if (ftidMatch && !/^0+$/i.test(ftidMatch[1]) && ftidMatch[1].length <= 16) {
+        const hasKgId = /!16s(?:%2F|\/)g(?:%2F|\/)/i.test(rawUrl);
+        if (hasKgId || parsed.placeName) {
+          try { return `https://maps.google.com/?cid=${BigInt('0x' + ftidMatch[1]).toString(10)}`; } catch {}
+        }
+      }
       const lat = validCoord(v.lat, v.lng) ? v.lat : parsed.lat;
       const lng = validCoord(v.lat, v.lng) ? v.lng : parsed.lng;
-      if (validCoord(lat, lng)) {
-        return `https://maps.google.com/?q=${Number(lat.toFixed(6))},${Number(lng.toFixed(6))}`;
-      }
-      const q = (v.name || parsed.placeName || v.area || '東京 グルメ').trim();
+      const hasCoords = validCoord(lat, lng);
+      const latStr = hasCoords ? String(Number(Number(lat).toFixed(8))) : '';
+      const lngStr = hasCoords ? String(Number(Number(lng).toFixed(8))) : '';
+      const name = String(v.name || parsed.placeName || '').trim();
+      const shortArea = String(v.area || '').split(/[・\s]+/).filter(Boolean).pop() || '';
       const shortPrefix = 'https://maps.google.com/?q=';
+      if (hasCoords && name) {
+        const llSuffix = `&ll=${latStr},${lngStr}`;
+        const candidates = [shortArea && !name.includes(shortArea) ? `${name} ${shortArea}` : '', name].filter(Boolean);
+        for (const c of candidates) {
+          const u = `${shortPrefix}${encodeURIComponent(c)}${llSuffix}`;
+          if (u.length <= 140) return u;
+        }
+      }
+      if (hasCoords) {
+        return `${shortPrefix}${latStr},${lngStr}`;
+      }
+      const q = (name || v.area || '東京 グルメ').trim();
       const chars = Array.from(q);
       while (chars.length > 1 && `${shortPrefix}${encodeURIComponent(chars.join(''))}`.length > 120) chars.pop();
       return `${shortPrefix}${encodeURIComponent(chars.join('') || '東京')}`;

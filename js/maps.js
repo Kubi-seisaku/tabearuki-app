@@ -26,8 +26,8 @@ function parseDmsCoords(input) {
   let lng = Number(m[5]) + Number(m[6]) / 60 + Number(m[7]) / 3600;
   if (m[4].toUpperCase() === 'S') lat = -lat;
   if (m[8].toUpperCase() === 'W') lng = -lng;
-  lat = Number(lat.toFixed(6));
-  lng = Number(lng.toFixed(6));
+  lat = Number(lat.toFixed(7));
+  lng = Number(lng.toFixed(7));
   return isValidLatLng(lat, lng) ? { lat, lng } : null;
 }
 
@@ -83,6 +83,7 @@ export function parseGoogleMapsInput(rawInput) {
       url: null,
       isShortUrl: false,
       placeId: null,
+      cid: null,
       sharedText: null
     };
   }
@@ -94,6 +95,7 @@ export function parseGoogleMapsInput(rawInput) {
   let extractedUrl = null;
   let isShortUrl = false;
   let placeId = null;
+  let cid = null;
   let sharedText = null;
 
   // 1. Raw coordinate pair e.g. "35.658034, 139.701636" or "35.658034、139.701636"
@@ -113,6 +115,7 @@ export function parseGoogleMapsInput(rawInput) {
         url: null,
         isShortUrl: false,
         placeId: null,
+        cid: null,
         sharedText: null
       };
     }
@@ -129,6 +132,7 @@ export function parseGoogleMapsInput(rawInput) {
       url: null,
       isShortUrl: false,
       placeId: null,
+      cid: null,
       sharedText: null
     };
   }
@@ -206,6 +210,10 @@ export function parseGoogleMapsInput(rawInput) {
       const pidParam = urlObj.searchParams.get('query_place_id') || urlObj.searchParams.get('place_id');
       if (pidParam) {
         placeId = pidParam.trim();
+      }
+      const cidParam = urlObj.searchParams.get('cid');
+      if (cidParam && /^\d+$/.test(cidParam.trim())) {
+        cid = cidParam.trim();
       }
 
       const qParam =
@@ -302,6 +310,26 @@ export function parseGoogleMapsInput(rawInput) {
     }
   }
 
+  if (!cid && extractedUrl) {
+    const ftidMatch = parseTarget.match(/!1s0x[0-9a-f]+:0x([0-9a-f]+)/i) ||
+      input.match(/!1s0x[0-9a-f]+:0x([0-9a-f]+)/i);
+    if (ftidMatch) {
+      const hex2 = ftidMatch[1];
+      const hasKgId = /!16s(?:%2F|\/)g(?:%2F|\/)/i.test(parseTarget) || /!16s(?:%2F|\/)g(?:%2F|\/)/i.test(input);
+      const isAddressOnly = Boolean(
+        placeName &&
+        /^\s*(?:〒\d{3}-?\d{4})?\s*[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+[都道府県].*\d+(?:-\d+)*\s*$/u.test(placeName)
+      );
+      if (hex2 && !/^0+$/i.test(hex2) && hex2.length <= 16 && (hasKgId || (placeName && !isAddressOnly))) {
+        try {
+          cid = BigInt(`0x${hex2}`).toString(10);
+        } catch {
+          // Ignore malformed hex
+        }
+      }
+    }
+  }
+
   if (lat === null && !placeName && !query && !extractedUrl) {
     query = input;
   }
@@ -314,6 +342,7 @@ export function parseGoogleMapsInput(rawInput) {
     url: extractedUrl,
     isShortUrl,
     placeId,
+    cid,
     sharedText
   };
 }
@@ -410,15 +439,19 @@ export function buildGoogleMapsUrl(visit) {
   return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(textQuery || '東京 グルメ')}${pidParam}`;
 }
 
+function formatExactCoord(n) {
+  return String(Number(Number(n).toFixed(8)));
+}
+
 /**
  * Build a short, pure-ASCII, linkifier-safe Google Maps URL for SNS sharing (LINE, X, etc.)
- * so long percent-encoded /maps/place/... URLs are never truncated mid-link by messaging apps.
+ * that preserves shop identity (short URL / CID / Place ID / name + ll) and exact coordinates.
  */
 export function buildShareGoogleMapsUrl(visit) {
   const rawSavedUrl = typeof visit?.googleMapsUrl === 'string' ? visit.googleMapsUrl.trim() : '';
   const parsed = rawSavedUrl
     ? parseGoogleMapsInput(rawSavedUrl)
-    : { lat: null, lng: null, placeName: null, query: null, url: null, isShortUrl: false, placeId: null };
+    : { lat: null, lng: null, placeName: null, query: null, url: null, isShortUrl: false, placeId: null, cid: null };
   const parsedUrl = parsed.url || '';
 
   // 1. Preserve compact short links (e.g. maps.app.goo.gl)
@@ -426,37 +459,90 @@ export function buildShareGoogleMapsUrl(visit) {
     return parsedUrl;
   }
 
-  // 2. Preserve compact explicit Google Maps CID URLs
-  if (
-    parsedUrl &&
-    parsedUrl.length <= 100 &&
-    /^https?:\/\/(?:www\.)?(?:maps\.google\.|google\.[^/]+\/maps).*?[?&]cid=\d+/i.test(parsedUrl)
-  ) {
+  // 2. Preserve or convert Google Maps CID URLs (~47 chars, pure ASCII, opens exact shop listing)
+  if (parsed.cid && /^\d+$/.test(parsed.cid)) {
+    return `https://maps.google.com/?cid=${parsed.cid}`;
+  }
+
+  const hasVisitCoords = isValidLatLng(visit?.lat, visit?.lng);
+  const hasParsedCoords = isValidLatLng(parsed.lat, parsed.lng);
+  const hasCoords = hasVisitCoords || hasParsedCoords;
+  const latStr = hasCoords ? formatExactCoord(hasVisitCoords ? visit.lat : parsed.lat) : '';
+  const lngStr = hasCoords ? formatExactCoord(hasVisitCoords ? visit.lng : parsed.lng) : '';
+  const placeId = String(visit?.placeId || parsed.placeId || '').trim();
+  const name = String(visit?.name || parsed.placeName || parsed.query || '').trim();
+  const area = String(visit?.area || '').trim();
+  const addr = String(visit?.address || '').trim();
+
+  // 3. Official Place ID link with shop name as query (shows place details & exact Google pin)
+  if (placeId) {
+    const baseLabel = name || (hasCoords ? `${latStr},${lngStr}` : 'place');
+    const fullPidUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(baseLabel)}&query_place_id=${encodeURIComponent(placeId)}`;
+    if (fullPidUrl.length <= 140) {
+      return fullPidUrl;
+    }
+    const prefix = 'https://www.google.com/maps/search/?api=1&query=';
+    const suffix = `&query_place_id=${encodeURIComponent(placeId)}`;
+    const chars = Array.from(baseLabel);
+    while (chars.length > 1 && `${prefix}${encodeURIComponent(chars.join(''))}${suffix}`.length > 140) {
+      chars.pop();
+    }
+    const compactPidUrl = `${prefix}${encodeURIComponent(chars.join('') || 'map')}${suffix}`;
+    if (compactPidUrl.length <= 140) {
+      return compactPidUrl;
+    }
+  }
+
+  // 4. Non-Google custom URL fallback (when no coordinates or shop name override is needed)
+  if (parsedUrl && !hasCoords && !name) {
     try {
-      const cidUrl = new URL(parsedUrl);
-      const cid = cidUrl.searchParams.get('cid');
-      if (cid && /^\d+$/.test(cid)) {
-        return `https://maps.google.com/?cid=${cid}`;
+      const u = new URL(parsedUrl);
+      const isGoogleHost = /(?:^|\.)google\./i.test(u.hostname) || SHORT_MAPS_HOST_RE.test(u.hostname);
+      if (!isGoogleHost && (u.protocol === 'http:' || u.protocol === 'https:')) {
+        return u.href;
       }
     } catch {
       // Fall through
     }
   }
 
-  // 3. Coordinates available -> ultra-short pure-ASCII URL (~44 chars, no % encoding)
-  const hasVisitCoords = isValidLatLng(visit?.lat, visit?.lng);
-  const hasParsedCoords = isValidLatLng(parsed.lat, parsed.lng);
-  const placeId = String(visit?.placeId || parsed.placeId || '').trim();
-
-  if (hasVisitCoords || hasParsedCoords) {
-    const lat = hasVisitCoords ? visit.lat : parsed.lat;
-    const lng = hasVisitCoords ? visit.lng : parsed.lng;
-    const latFixed = Number(lat.toFixed(6));
-    const lngFixed = Number(lng.toFixed(6));
-    return `https://maps.google.com/?q=${latFixed},${lngFixed}`;
+  // 5. Shop name + compact area + exact ll bias (shows shop listing instead of bare coord pin)
+  const shortPrefix = 'https://maps.google.com/?q=';
+  const shortArea = area.split(/[・\s]+/).filter(Boolean).pop() || '';
+  const nameCandidates = [];
+  if (name && shortArea && !name.includes(shortArea)) {
+    nameCandidates.push(`${name} ${shortArea}`);
+  }
+  if (name) {
+    nameCandidates.push(name);
   }
 
-  // 4. Non-Google custom URL fallback (when no coordinates are stored)
+  if (hasCoords && nameCandidates.length > 0) {
+    const llSuffix = `&ll=${latStr},${lngStr}`;
+    for (const q of nameCandidates) {
+      const urlWithLl = `${shortPrefix}${encodeURIComponent(q)}${llSuffix}`;
+      if (urlWithLl.length <= 140) {
+        return urlWithLl;
+      }
+    }
+    const trimmedChars = Array.from(name);
+    while (trimmedChars.length > 2 && `${shortPrefix}${encodeURIComponent(trimmedChars.join(''))}${llSuffix}`.length > 140) {
+      trimmedChars.pop();
+    }
+    if (trimmedChars.length >= 2) {
+      const trimmedUrl = `${shortPrefix}${encodeURIComponent(trimmedChars.join(''))}${llSuffix}`;
+      if (trimmedUrl.length <= 140) {
+        return trimmedUrl;
+      }
+    }
+  }
+
+  // 6. Coordinates-only fallback (exact, unrounded precision)
+  if (hasCoords) {
+    return `${shortPrefix}${latStr},${lngStr}`;
+  }
+
+  // 7. Non-Google custom URL when shop name exists without coordinates
   if (parsedUrl) {
     try {
       const u = new URL(parsedUrl);
@@ -469,28 +555,16 @@ export function buildShareGoogleMapsUrl(visit) {
     }
   }
 
-  // 5. Text-only fallback kept compact so SNS auto-linkers do not truncate it
-  const name = String(visit?.name || parsed.placeName || parsed.query || '').trim();
-  const area = String(visit?.area || '').trim();
-  const addr = String(visit?.address || '').trim();
-  const shortPrefix = 'https://maps.google.com/?q=';
+  // 8. Text-only fallback kept compact so SNS auto-linkers do not truncate it
+  const textCandidates = [];
+  if (name && area) textCandidates.push(`${name} ${area}`);
+  if (name) textCandidates.push(name);
+  textCandidates.push(addr || area || '東京 グルメ');
 
-  const candidates = [];
-  if (name && area) candidates.push(`${name} ${area}`);
-  if (name) candidates.push(name);
-  candidates.push(addr || area || '東京 グルメ');
-
-  for (const q of candidates) {
+  for (const q of textCandidates) {
     const candidateUrl = `${shortPrefix}${encodeURIComponent(q)}`;
     if (candidateUrl.length <= 120) {
       return candidateUrl;
-    }
-  }
-
-  if (placeId) {
-    const pidOnlyUrl = `https://www.google.com/maps/search/?api=1&query=map&query_place_id=${encodeURIComponent(placeId)}`;
-    if (pidOnlyUrl.length <= 125) {
-      return pidOnlyUrl;
     }
   }
 
@@ -642,8 +716,8 @@ export function normalizeGooglePlaceResult(place, index = 0) {
     name: String(name || '名称不明').trim(),
     address: String(address).replace(/^日本[、,\s]*/, '').trim(),
     area: extractShortAreaFromJapaneseAddress(address),
-    lat: isValidLatLng(lat, lng) ? Number(lat.toFixed(6)) : null,
-    lng: isValidLatLng(lat, lng) ? Number(lng.toFixed(6)) : null,
+    lat: isValidLatLng(lat, lng) ? Number(lat.toFixed(7)) : null,
+    lng: isValidLatLng(lat, lng) ? Number(lng.toFixed(7)) : null,
     rating,
     userRatingsTotal,
     openNow: typeof openNow === 'boolean' ? openNow : null,
@@ -651,8 +725,8 @@ export function normalizeGooglePlaceResult(place, index = 0) {
     categoryGuess: guessCategoryFromPlace(name, types),
     googleMapsUrl: buildGoogleMapsPlaceUrl({
       name,
-      lat: isValidLatLng(lat, lng) ? Number(lat.toFixed(6)) : null,
-      lng: isValidLatLng(lat, lng) ? Number(lng.toFixed(6)) : null,
+      lat: isValidLatLng(lat, lng) ? Number(lat.toFixed(7)) : null,
+      lng: isValidLatLng(lat, lng) ? Number(lng.toFixed(7)) : null,
       placeId
     })
   };
@@ -691,8 +765,8 @@ export function normalizeNominatimResult(item, index = 0) {
   const types = [item?.category, item?.type, addr.amenity, addr.shop].filter(Boolean);
 
   const valid = isValidLatLng(lat, lng);
-  const latFixed = valid ? Number(lat.toFixed(6)) : null;
-  const lngFixed = valid ? Number(lng.toFixed(6)) : null;
+  const latFixed = valid ? Number(lat.toFixed(7)) : null;
+  const lngFixed = valid ? Number(lng.toFixed(7)) : null;
 
   return {
     id: `osm-${item?.osm_type || 'n'}-${item?.osm_id || index}`,
@@ -722,8 +796,8 @@ export function normalizeOverpassElement(el, index = 0) {
   const name = tags.name || tags['name:ja'] || '';
   if (!name || !isValidLatLng(lat, lng)) return null;
 
-  const latFixed = Number(lat.toFixed(6));
-  const lngFixed = Number(lng.toFixed(6));
+  const latFixed = Number(lat.toFixed(7));
+  const lngFixed = Number(lng.toFixed(7));
   const area = [tags['addr:province'] || tags['addr:prefecture'], tags['addr:city'] || tags['addr:ward'] || tags['addr:suburb']]
     .filter(Boolean)
     .join('・');
@@ -1195,8 +1269,8 @@ export function getCurrentPositionPromise() {
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         resolve({
-          lat: Number(pos.coords.latitude.toFixed(6)),
-          lng: Number(pos.coords.longitude.toFixed(6)),
+          lat: Number(pos.coords.latitude.toFixed(7)),
+          lng: Number(pos.coords.longitude.toFixed(7)),
           accuracy: Math.round(pos.coords.accuracy || 0)
         });
       },

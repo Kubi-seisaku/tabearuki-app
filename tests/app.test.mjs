@@ -360,35 +360,34 @@ test('index.html allows arbitrary decimal precision for lat/lng and 1-yen increm
   assert.doesNotMatch(priceTag, /step="50"/);
 });
 
-test('buildShareGoogleMapsUrl keeps share URLs compact ASCII and avoids LINE/SNS truncation', () => {
-  const longPlaceUrl =
-    'https://www.google.com/maps/place/%E3%80%92699-1701+%E5%B3%B6%E6%A0%B9%E7%9C%8C%E4%BB%81%E5%A4%9A%E9%83%A1%E5%A5%A5%E5%87%BA%E9%9B%B2%E7%94%BA%E4%BA%80%E5%B5%A92268-2+%E5%91%B3%E5%87%A6+%E7%8E%89%E5%B3%B0/@35.2158508,133.0668652,16z/data=!4m6!3m5!1s0x3557a123456789ab:0xabcdef1234567890!8m2!3d35.2158508!4d133.0668652';
+test('buildShareGoogleMapsUrl preserves shop identity (CID / PlaceID / name+ll) and exact coords without SNS truncation', () => {
+  const realPlaceUrl =
+    'https://www.google.com/maps/place/%E3%80%92699-1701+%E5%B3%B6%E6%A0%B9%E7%9C%8C%E4%BB%81%E5%A4%9A%E9%83%A1%E5%A5%A5%E5%87%BA%E9%9B%B2%E7%94%BA%E4%BA%80%E5%B5%A92268-2+%E5%91%B3%E5%87%A6+%E7%8E%89%E5%B3%B0/@35.2158508,133.066864,16z/data=!4m6!3m5!1s0x3557247a1554ec8b:0x6635e1787c4b8e43!8m2!3d35.2158508!4d133.066864!16s%2Fg%2F1tp1wnl7';
 
-  const withCoords = buildShareGoogleMapsUrl({
+  const withCidFromPlaceUrl = buildShareGoogleMapsUrl({
     name: '味処 玉峰',
     area: '島根県・奥出雲町',
     lat: 35.2158508,
-    lng: 133.0668652,
-    googleMapsUrl: longPlaceUrl
+    lng: 133.066864,
+    googleMapsUrl: realPlaceUrl
   });
-  assert.equal(withCoords, 'https://maps.google.com/?q=35.215851,133.066865');
-  assert.match(withCoords, /^[\x21-\x7e]+$/);
-  assert.ok(withCoords.length <= 50);
+  assert.equal(withCidFromPlaceUrl, 'https://maps.google.com/?cid=7365040673231965763');
+  assert.match(withCidFromPlaceUrl, /^[\x21-\x7e]+$/);
+  assert.ok(withCidFromPlaceUrl.length <= 50);
 
   const parsedFromUrlOnly = buildShareGoogleMapsUrl({
     name: '味処 玉峰',
     area: '島根県・奥出雲町',
     lat: null,
     lng: null,
-    googleMapsUrl: longPlaceUrl
+    googleMapsUrl: realPlaceUrl
   });
-  assert.equal(parsedFromUrlOnly, 'https://maps.google.com/?q=35.215851,133.066865');
-  assert.match(parsedFromUrlOnly, /^[\x21-\x7e]+$/);
+  assert.equal(parsedFromUrlOnly, 'https://maps.google.com/?cid=7365040673231965763');
 
   const shortGooGl = buildShareGoogleMapsUrl({
     name: '味処 玉峰',
     lat: 35.2158508,
-    lng: 133.0668652,
+    lng: 133.066864,
     googleMapsUrl: 'https://maps.app.goo.gl/AbCdEf12345'
   });
   assert.equal(shortGooGl, 'https://maps.app.goo.gl/AbCdEf12345');
@@ -397,25 +396,47 @@ test('buildShareGoogleMapsUrl keeps share URLs compact ASCII and avoids LINE/SNS
     name: '味処 玉峰',
     googleMapsUrl: 'https://maps.google.com/?cid=12345678901234567890&hl=ja'
   });
-  assert.match(cidUrl, /^https:\/\/maps\.google\.com\/\?cid=12345678901234567890$/);
-  assert.ok(cidUrl.length <= 100);
+  assert.equal(cidUrl, 'https://maps.google.com/?cid=12345678901234567890');
 
   const withPlaceId = buildShareGoogleMapsUrl({
-    name: 'とても長い日本語の飲食店名テスト店舗本店',
+    name: '味処 玉峰',
     lat: 35.2158508,
-    lng: 133.0668652,
+    lng: 133.066864,
     placeId: 'ChIJN1t_tDeuEmsRUsoyG83frY4'
   });
-  assert.equal(withPlaceId, 'https://maps.google.com/?q=35.215851,133.066865');
-  assert.ok(withPlaceId.length <= 50);
+  assert.equal(
+    withPlaceId,
+    'https://www.google.com/maps/search/?api=1&query=%E5%91%B3%E5%87%A6%20%E7%8E%89%E5%B3%B0&query_place_id=ChIJN1t_tDeuEmsRUsoyG83frY4'
+  );
+  assert.ok(withPlaceId.length <= 140);
 
-  const longNameWithCoords = buildShareGoogleMapsUrl({
-    name: 'とても長い日本語の店舗名テスト本店・奥出雲別館スペシャルレストラン',
+  const nameAndExactCoords = buildShareGoogleMapsUrl({
+    name: '味処 玉峰',
     area: '島根県・奥出雲町',
     lat: 35.2158508,
-    lng: 133.0668652
+    lng: 133.066864
   });
-  assert.equal(longNameWithCoords, 'https://maps.google.com/?q=35.215851,133.066865');
+  assert.equal(
+    nameAndExactCoords,
+    'https://maps.google.com/?q=%E5%91%B3%E5%87%A6%20%E7%8E%89%E5%B3%B0%20%E5%A5%A5%E5%87%BA%E9%9B%B2%E7%94%BA&ll=35.2158508,133.066864'
+  );
+  assert.ok(nameAndExactCoords.length <= 140);
+
+  const zeroFtidFallsBackToNameAndExactCoords = buildShareGoogleMapsUrl({
+    name: 'テスト店',
+    area: '渋谷区',
+    lat: 35.6571234,
+    lng: 139.6954567,
+    googleMapsUrl: 'https://www.google.com/maps/place/%E3%83%86%E3%82%B9%E3%83%88%E5%BA%97/@35.6571234,139.6954567,17z/data=!3m1!4b1!4m6!3m5!1s0x0:0x0!8m2!3d35.6571234!4d139.6954567'
+  });
+  assert.match(zeroFtidFallsBackToNameAndExactCoords, /&ll=35\.6571234,139\.6954567$/);
+
+  const coordsOnlyExact = buildShareGoogleMapsUrl({
+    name: '',
+    lat: 35.2158508,
+    lng: 133.066864
+  });
+  assert.equal(coordsOnlyExact, 'https://maps.google.com/?q=35.2158508,133.066864');
 
   const noCoordsLongName = buildShareGoogleMapsUrl({
     name: 'とても長い日本語の店舗名テスト本店・奥出雲別館スペシャルレストラン極上蕎麦処',
@@ -427,7 +448,7 @@ test('buildShareGoogleMapsUrl keeps share URLs compact ASCII and avoids LINE/SNS
   assert.match(noCoordsLongName, /^https:\/\/maps\.google\.com\/\?q=/);
 });
 
-test('buildShareText handles compact URL, includeMapUrl option, surrogate-safe memo truncation, hashtags, and missing rating', () => {
+test('buildShareText handles compact CID/place URL, includeMapUrl option, surrogate-safe memo truncation, hashtags, and missing rating', () => {
   const emojiMemo = '🍣'.repeat(95);
   const visitObj = {
     name: '味処 玉峰',
@@ -436,14 +457,14 @@ test('buildShareText handles compact URL, includeMapUrl option, surrogate-safe m
     rating: 5,
     memo: emojiMemo,
     lat: 35.2158508,
-    lng: 133.0668652,
+    lng: 133.066864,
     googleMapsUrl:
-      'https://www.google.com/maps/place/%E3%80%92699-1701+%E5%B3%B6%E6%A0%B9%E7%9C%8C/@35.2158508,133.0668652,16z'
+      'https://www.google.com/maps/place/%E3%80%92699-1701+%E5%B3%B6%E6%A0%B9%E7%9C%8C+%E5%91%B3%E5%87%A6+%E7%8E%89%E5%B3%B0/@35.2158508,133.066864,16z/data=!4m6!3m5!1s0x3557247a1554ec8b:0x6635e1787c4b8e43!8m2!3d35.2158508!4d133.066864!16s%2Fg%2F1tp1wnl7'
   };
   const text = buildShareText(visitObj, ['#ラーメン', 'もぐログ', '#奥出雲 グルメ', '#奥出雲グルメ']);
 
   assert.doesNotMatch(text, /\/maps\/place\/%/);
-  assert.match(text, /📍 https:\/\/maps\.google\.com\/\?q=35\.215851,133\.066865/);
+  assert.match(text, /📍 https:\/\/maps\.google\.com\/\?cid=7365040673231965763/);
   assert.match(text, /🍣…/);
   assert.doesNotMatch(text, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:[^\uD800-\uDBFF]|^)[\uDC00-\uDFFF]/);
 
@@ -609,9 +630,9 @@ test('formatLocalDate formats local calendar YYYY-MM-DD', () => {
   assert.equal(formatLocalDate(d), '2026-03-05');
 });
 
-test('sw.js uses mogulog-v10 cache and bypasses /api/ requests', () => {
+test('sw.js uses mogulog-v11 cache and bypasses /api/ requests', () => {
   const swSource = readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
-  assert.match(swSource, /const CACHE_NAME = 'mogulog-v10';/);
+  assert.match(swSource, /const CACHE_NAME = 'mogulog-v11';/);
   assert.match(swSource, /url\.pathname\.startsWith\('\/api\/'\)/);
 });
 
