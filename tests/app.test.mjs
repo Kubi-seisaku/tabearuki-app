@@ -630,9 +630,9 @@ test('formatLocalDate formats local calendar YYYY-MM-DD', () => {
   assert.equal(formatLocalDate(d), '2026-03-05');
 });
 
-test('sw.js uses mogulog-v11 cache and bypasses /api/ requests', () => {
+test('sw.js uses mogulog-v12 cache and bypasses /api/ requests', () => {
   const swSource = readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
-  assert.match(swSource, /const CACHE_NAME = 'mogulog-v11';/);
+  assert.match(swSource, /const CACHE_NAME = 'mogulog-v12';/);
   assert.match(swSource, /url\.pathname\.startsWith\('\/api\/'\)/);
 });
 
@@ -725,6 +725,55 @@ test('nativeSharePhotos rethrows AbortError when user cancels share sheet', asyn
       nativeSharePhotos({ name: 'Test', photos: [samplePng] }, 'hello', { copyText: false }),
       (err) => err?.name === 'AbortError'
     );
+  } finally {
+    if (originalNavDesc) {
+      Object.defineProperty(globalThis, 'navigator', originalNavDesc);
+    } else {
+      delete globalThis.navigator;
+    }
+  }
+});
+
+test('nativeSharePhotos omits title and text on iOS so LINE/X share extensions keep attached photos', async () => {
+  const samplePng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const originalNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  let sharedPayload = null;
+  let copiedText = '';
+
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1',
+      clipboard: {
+        writeText: async (txt) => {
+          copiedText = txt;
+        }
+      },
+      canShare: ({ files }) => Array.isArray(files) && files.length > 0,
+      share: async (payload) => {
+        sharedPayload = payload;
+      }
+    }
+  });
+
+  try {
+    const res = await nativeSharePhotos(
+      {
+        name: '味処 玉峰',
+        photos: [samplePng, samplePng]
+      },
+      '味処 玉峰 ★★★★★',
+      { maxPhotos: 4, copyText: true }
+    );
+
+    assert.equal(res.mode, 'shared');
+    assert.equal(res.fileCount, 2);
+    assert.equal(res.copied, true);
+    assert.equal(res.filesOnlyTextCopied, true);
+    assert.equal(copiedText, '味処 玉峰 ★★★★★');
+    assert.equal('title' in sharedPayload, false);
+    assert.equal('text' in sharedPayload, false);
+    assert.equal(sharedPayload.files.length, 2);
   } finally {
     if (originalNavDesc) {
       Object.defineProperty(globalThis, 'navigator', originalNavDesc);

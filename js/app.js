@@ -47,6 +47,7 @@ import {
   downloadShareCard,
   nativeShareCard,
   nativeSharePhotos,
+  prepareSharePhotoFiles,
   copyTextSafely,
   shareBackupJsonFile
 } from './share.js';
@@ -616,7 +617,10 @@ function bindEvents() {
   document.getElementById('btn-ig-native-share').addEventListener('click', async () => {
     try {
       const canvas = document.getElementById('ig-preview-canvas');
-      await nativeShareCard(canvas, state.igStudio.visit, state.settings.defaultHashtags);
+      const res = await nativeShareCard(canvas, state.igStudio.visit, state.settings.defaultHashtags);
+      if (res?.filesOnlyTextCopied) {
+        showToast('共有シートに画像を渡しました（投稿テキストもコピー済みなので貼り付けて使えます）');
+      }
     } catch (err) {
       if (err?.name !== 'AbortError') {
         showToast(err.message);
@@ -1909,17 +1913,17 @@ function openDetailModal(visit) {
       <div class="sns-btn-row">
         ${
           safePhotos.length
-            ? `<button type="button" class="btn btn-primary btn-sm" id="btn-share-photos">📸 写真付きで共有（${Math.min(safePhotos.length, 4)}枚）</button>`
+            ? `<button type="button" class="btn btn-primary btn-sm" id="btn-share-photos">📸 写真付きで共有（LINE・X・${Math.min(safePhotos.length, 4)}枚）</button>`
             : ''
         }
-        <button type="button" class="btn btn-x btn-sm" id="btn-share-x">𝕏 (Twitter) で投稿</button>
-        <button type="button" class="btn btn-line btn-sm" id="btn-share-line">LINE で送る</button>
+        <button type="button" class="btn btn-x btn-sm" id="btn-share-x">${safePhotos.length ? '𝕏 テキストのみで投稿' : '𝕏 (Twitter) で投稿'}</button>
+        <button type="button" class="btn btn-line btn-sm" id="btn-share-line">${safePhotos.length ? 'LINE テキストのみで送る' : 'LINE で送る'}</button>
         <button type="button" class="btn btn-ig btn-sm" id="btn-share-ig">Instagram用カード作成</button>
         <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-share">テキストコピー</button>
       </div>
       ${
         safePhotos.length
-          ? `<p class="share-hint">💡 写真をそのまま載せる場合は「📸 写真付きで共有」（最大4枚・X/LINE対応）が便利です。下の「𝕏 で投稿」は仕様上テキストのみ送信され、Xでマップのリンクカード表示中は画像を追加できないため、後から写真を付けたいときは上のマップURLチェックを外すかX側でカード右上の×を閉じてください。</p>`
+          ? `<p class="share-hint">💡 LINEやXに写真も載せる場合は「📸 写真付きで共有」（最大4枚）をお使いください（iPhoneでは写真が落ちないよう画像のみ共有シートへ渡し、投稿文は自動コピーするためLINE/X側で貼り付けできます）。下の「𝕏」「LINE」ボタンは仕様上テキスト専用です。</p>`
           : ''
       }
     </div>
@@ -1946,6 +1950,15 @@ function openDetailModal(visit) {
     renderMapFloatingCard(visit);
     highlightMapListItem(visit.id);
   });
+
+  let preloadedPhotoFiles = null;
+  if (safePhotos.length) {
+    prepareSharePhotoFiles(visit, 4)
+      .then((files) => {
+        preloadedPhotoFiles = files;
+      })
+      .catch(() => {});
+  }
 
   const shareTextarea = document.getElementById('detail-share-textarea');
   const includeMapToggle = document.getElementById('detail-share-include-map');
@@ -1984,9 +1997,17 @@ function openDetailModal(visit) {
     const btn = document.getElementById('btn-share-photos');
     if (btn) btn.disabled = true;
     try {
-      const res = await nativeSharePhotos(visit, getEditedText(), { maxPhotos: 4, copyText: true });
+      const res = await nativeSharePhotos(visit, getEditedText(), {
+        maxPhotos: 4,
+        copyText: true,
+        preloadedFiles: preloadedPhotoFiles
+      });
       if (res.mode === 'shared') {
-        showToast(`写真${res.fileCount}枚を共有しました${res.copied ? '（本文もコピー済み）' : ''}`);
+        if (res.filesOnlyTextCopied) {
+          showToast(`写真${res.fileCount}枚を共有しました（本文はコピー済みなのでLINE/Xで貼り付けできます）`);
+        } else {
+          showToast(`写真${res.fileCount}枚を共有しました${res.copied ? '（本文もコピー済み）' : ''}`);
+        }
       } else {
         showToast(
           `写真${res.fileCount}枚を保存しました${res.copied ? '（本文もコピー済み）' : ''}。SNSの投稿画面から添付してください`

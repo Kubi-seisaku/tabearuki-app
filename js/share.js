@@ -297,23 +297,31 @@ export function downloadShareCard(canvas, shopName = 'mogulog') {
   document.body.removeChild(link);
 }
 
-export async function nativeShareCard(canvas, visit, customHashtags = '#食べ歩き #もぐログ') {
-  if (!navigator.share) {
+export function isIOSDevice() {
+  if (typeof navigator === 'undefined') return false;
+  const ua = String(navigator.userAgent || '');
+  if (/iPad|iPhone|iPod/i.test(ua)) return true;
+  return navigator.platform === 'MacIntel' && Number(navigator.maxTouchPoints) > 1;
+}
+
+export async function nativeShareCard(canvas, visit, customHashtags = '#食べ歩き #もぐログ', options = {}) {
+  if (typeof navigator === 'undefined' || !navigator.share) {
     throw new Error('このブラウザでは共有シート（Web Share API）に対応していません。画像をダウンロードしてInstagramに投稿してください。');
   }
-  const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+  const { isIOS = isIOSDevice() } = options || {};
   const text = buildShareText(visit, customHashtags);
+  const copyPromise = copyTextSafely(text).catch(() => false);
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
   const mapUrl = buildShareGoogleMapsUrl(visit);
 
   if (blob) {
     const file = new File([blob], 'mogulog-card.png', { type: 'image/png' });
-    if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      await navigator.share({
-        title: visit.name,
-        text,
-        files: [file]
-      });
-      return;
+    if (!navigator.canShare || navigator.canShare({ files: [file] })) {
+      // On iOS, passing title or text alongside files causes apps like LINE/WhatsApp to ignore files.
+      const shareData = isIOS ? { files: [file] } : { title: visit.name, text, files: [file] };
+      await navigator.share(shareData);
+      const copied = await copyPromise;
+      return { mode: 'shared', fileCount: 1, copied, filesOnlyTextCopied: isIOS && copied };
     }
   }
 
@@ -322,14 +330,14 @@ export async function nativeShareCard(canvas, visit, customHashtags = '#食べ�
     text,
     url: mapUrl
   });
+  const copied = await copyPromise;
+  return { mode: 'shared', fileCount: 0, copied, filesOnlyTextCopied: false };
 }
 
 const MIME_EXT_MAP = {
   'image/jpeg': '.jpg',
   'image/jpg': '.jpg',
-  'image/png': '.png',
-  'image/webp': '.webp',
-  'image/gif': '.gif'
+  'image/png': '.png'
 };
 
 function sanitizeBaseFilename(name) {
@@ -350,6 +358,27 @@ function dataUrlToBlobSync(dataUrl) {
     bytes[i] = binary.charCodeAt(i);
   }
   return new Blob([bytes], { type: mime });
+}
+
+async function transcodeToJpegBlob(srcOrBlob) {
+  if (typeof document === 'undefined') return null;
+  let objectUrl = '';
+  try {
+    const targetSrc = srcOrBlob instanceof Blob ? (objectUrl = URL.createObjectURL(srcOrBlob)) : srcOrBlob;
+    const img = await loadImage(targetSrc);
+    const canvas = document.createElement('canvas');
+    canvas.width = img.naturalWidth || img.width;
+    canvas.height = img.naturalHeight || img.height;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0);
+    return await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.9));
+  } catch {
+    return null;
+  } finally {
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  }
 }
 
 export async function photoSrcToFile(src, index = 0, shopName = 'mogulog') {
@@ -380,20 +409,14 @@ export async function photoSrcToFile(src, index = 0, shopName = 'mogulog') {
     }
   }
 
+  // Convert non-JPEG/PNG formats (e.g. webp/avif) to JPEG so iOS LINE/X extensions accept them reliably
+  if (blob && !MIME_EXT_MAP[blob.type?.toLowerCase()]) {
+    const transcoded = await transcodeToJpegBlob(blob);
+    if (transcoded) blob = transcoded;
+  }
+
   if (!blob && typeof document !== 'undefined') {
-    try {
-      const img = await loadImage(trimmed);
-      const canvas = document.createElement('canvas');
-      canvas.width = img.naturalWidth || img.width;
-      canvas.height = img.naturalHeight || img.height;
-      const ctx = canvas.getContext('2d');
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(img, 0, 0);
-      blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.9));
-    } catch {
-      blob = null;
-    }
+    blob = await transcodeToJpegBlob(trimmed);
   }
 
   if (!blob) return null;
@@ -401,6 +424,15 @@ export async function photoSrcToFile(src, index = 0, shopName = 'mogulog') {
   const ext = MIME_EXT_MAP[mime] || '.jpg';
   const finalBlob = blob.type === mime ? blob : new Blob([blob], { type: mime });
   return new File([finalBlob], `${baseName}_${index + 1}${ext}`, { type: mime });
+}
+
+export async function prepareSharePhotoFiles(visit, maxPhotos = 4) {
+  const safePhotos = (visit?.photos || [])
+    .filter((p) => isSafeImageSrc(p))
+    .slice(0, Math.max(1, Math.min(4, Number(maxPhotos) || 4)));
+  if (!safePhotos.length) return [];
+  const settled = await Promise.all(safePhotos.map((src, idx) => photoSrcToFile(src, idx, visit?.name || 'mogulog')));
+  return settled.filter(Boolean);
 }
 
 function downloadPhotoFiles(files) {
@@ -421,50 +453,44 @@ function downloadPhotoFiles(files) {
 
 /**
  * Share up to maxPhotos (default 4 for X/Twitter limit) of a visit's original photos
- * via Web Share API Level 2, copying the share text to the clipboard beforehand so
- * apps that drop share-sheet text (like iOS X/LINE extensions) still let the user paste it.
+ * via Web Share API Level 2.
+ * On iOS, passes { files } only (omitting title/text) because iOS Share Extensions
+ * such as LINE and WhatsApp drop attached images when text/title are included together.
+ * Copies the share text to the clipboard in parallel so the user can paste it right away.
  */
 export async function nativeSharePhotos(visit, text, options = {}) {
-  const { maxPhotos = 4, copyText = true } = options || {};
-  const safePhotos = (visit?.photos || [])
-    .filter((p) => isSafeImageSrc(p))
-    .slice(0, Math.max(1, Math.min(4, Number(maxPhotos) || 4)));
+  const { maxPhotos = 4, copyText = true, preloadedFiles = null, isIOS = isIOSDevice() } = options || {};
 
-  if (!safePhotos.length) {
+  // Kick off clipboard copy synchronously without awaiting before navigator.share so transient user activation is preserved
+  const copyPromise = copyText && text ? copyTextSafely(text).catch(() => false) : Promise.resolve(false);
+
+  const files =
+    Array.isArray(preloadedFiles) && preloadedFiles.length > 0
+      ? preloadedFiles.slice(0, Math.max(1, Math.min(4, Number(maxPhotos) || 4)))
+      : await prepareSharePhotoFiles(visit, maxPhotos);
+
+  if (!files.length) {
     throw new Error('共有できる写真がありません。');
   }
 
-  const filePromises = safePhotos.map((src, idx) => photoSrcToFile(src, idx, visit?.name || 'mogulog'));
-  const copyPromise = copyText && text ? copyTextSafely(text).catch(() => false) : Promise.resolve(false);
-
-  const [settledFiles, copied] = await Promise.all([Promise.all(filePromises), copyPromise]);
-  const files = settledFiles.filter(Boolean);
-
-  if (!files.length) {
-    throw new Error('写真データを共有形式に変換できませんでした。');
-  }
+  const buildPayload = (targetFiles) =>
+    isIOS ? { files: targetFiles } : { title: visit?.name || 'もぐログ', text, files: targetFiles };
 
   if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
     const canShareAll = !navigator.canShare || navigator.canShare({ files });
     if (canShareAll) {
       try {
-        await navigator.share({
-          title: visit?.name || 'もぐログ',
-          text,
-          files
-        });
-        return { mode: 'shared', fileCount: files.length, copied };
+        await navigator.share(buildPayload(files));
+        const copied = await copyPromise;
+        return { mode: 'shared', fileCount: files.length, copied, filesOnlyTextCopied: isIOS && copied };
       } catch (err) {
         if (err?.name === 'AbortError') throw err;
         // Retry with cover photo only if multi-file share was rejected by target platform
         if (files.length > 1 && (!navigator.canShare || navigator.canShare({ files: [files[0]] }))) {
           try {
-            await navigator.share({
-              title: visit?.name || 'もぐログ',
-              text,
-              files: [files[0]]
-            });
-            return { mode: 'shared', fileCount: 1, copied };
+            await navigator.share(buildPayload([files[0]]));
+            const copied = await copyPromise;
+            return { mode: 'shared', fileCount: 1, copied, filesOnlyTextCopied: isIOS && copied };
           } catch (retryErr) {
             if (retryErr?.name === 'AbortError') throw retryErr;
           }
@@ -474,7 +500,8 @@ export async function nativeSharePhotos(visit, text, options = {}) {
   }
 
   downloadPhotoFiles(files);
-  return { mode: 'downloaded', fileCount: files.length, copied };
+  const copied = await copyPromise;
+  return { mode: 'downloaded', fileCount: files.length, copied, filesOnlyTextCopied: false };
 }
 
 export async function copyTextSafely(text) {
